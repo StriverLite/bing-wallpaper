@@ -1,0 +1,354 @@
+"""业务控制器：编排下载、成像、历史与壁纸应用，UI 只与此层交互。"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from .config import Config
+from .constants import APP_NAME, DATA_DIR
+from .core import autostart, bing, downloader
+from .core.history import HistoryRepository
+from .core.imaging import ImageBuilder
+from .core.monitors import MonitorService
+from .core.wallpaper import WallpaperService
+from .models import Monitor, WallpaperItem
+from .tasks import TaskThread
+
+
+def _today() -> str:
+    return datetime.now().strftime("%Y%m%d")
+
+
+def _human_date(value: str) -> str:
+    if len(value) == 8 and value.isdigit():
+        return f"{value[:4]}-{value[4:6]}-{value[6:]}"
+    return value or "未知日期"
+
+
+class FetchTask:
+    """后台任务：取元数据、下载源图、按屏幕成像、写入历史。"""
+
+    def __init__(
+        self,
+        config_snapshot: dict[str, Any],
+        monitors: list[Monitor],
+        history: HistoryRepository,
+        force_download: bool = False,
+    ):
+        self.config = config_snapshot
+        self.monitors = monitors
+        self.history = history
+        self.force_download = force_download
+
+    def __call__(self) -> WallpaperItem:
+        market = str(self.config.get("market", "zh-CN"))
+        night_mode = bool(self.config.get("night_mode", True))
+        save_dir = Path(self.config["save_dir"]).expanduser()
+        meta = bing.fetch_meta(market)
+        date = meta["date"] or _today()
+        directory = save_dir / date
+        source = directory / "source.jpg"
+
+        if (
+            self.force_download
+            or not source.exists()
+            or source.stat().st_size < 20000
+        ):
+            downloader.download_first(bing.candidate_urls(meta["urlbase"]), source)
+
+        builder = ImageBuilder(source)
+        monitor_files: dict[str, dict[str, str]] = {}
+        for monitor in self.monitors:
+            monitor_files[monitor.name] = builder.build(
+                monitor, directory, with_night=night_mode
+            )
+
+        item = WallpaperItem(
+            date=date,
+            title=meta["title"],
+            copyright=meta["copyright"],
+            copyrightlink=meta["copyrightlink"],
+            market=market,
+            source=str(source),
+            directory=str(directory),
+            monitors=monitor_files,
+        )
+        self.history.upsert(
+            item,
+            keep_days=int(self.config.get("keep_days", 30)),
+            save_dir=save_dir,
+        )
+        return item
+
+
+class BingWallpaperController(QObject):
+    item_changed = Signal(object)
+    status_changed = Signal(str)
+    notify_requested = Signal(str, bool)
+    busy_changed = Signal(bool)
+
+    def __init__(
+        self,
+        config: Config,
+        monitors: MonitorService,
+        wallpaper: WallpaperService,
+        history: HistoryRepository,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.config = config
+        self.monitors = monitors
+        self.wallpaper = wallpaper
+        self.history = history
+        self._current = history.current()
+        self._thread: TaskThread | None = None
+        self._busy = False
+
+        self._theme_timer = QTimer(self)
+        self._theme_timer.setInterval(15000)
+        self._theme_timer.timeout.connect(self.wallpaper.poll_theme)
+        self._theme_timer.start()
+
+        self.wallpaper.theme_changed.connect(self._on_theme_changed)
+        self._refresh_status()
+
+    # ---------- 生命周期 ----------
+    def start(self, auto: bool = True) -> None:
+        if self._current is None:
+            self._current = self.history.current()
+        if auto and bool(self.config.get("auto_daily", True)):
+            self.auto_update(force_apply=True, notify=False)
+        elif self._current is not None and bool(self.config.get("active")):
+            self._apply_item(self._current, notify=False)
+
+    def shutdown(self) -> None:
+        self._theme_timer.stop()
+        if self._thread is not None and self._thread.isRunning():
+            self._thread.wait(3000)
+
+    # ---------- 状态 ----------
+    @property
+    def current(self) -> WallpaperItem | None:
+        return self._current
+
+    def _refresh_status(self) -> None:
+        if self._current is None:
+            self.status_changed.emit("尚未下载壁纸")
+            return
+        title = self._current.title or "今日壁纸"
+        self.status_changed.emit(f"{_human_date(self._current.date)} · {title}")
+
+    def _notify(self, message: str, warning: bool = False) -> None:
+        self.notify_requested.emit(message, warning)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.busy_changed.emit(busy)
+
+    # ---------- 任务 ----------
+    def _start_task(self, task, on_done) -> None:
+        if self._busy:
+            return
+        self._set_busy(True)
+        thread = TaskThread(task, self)
+        self._thread = thread
+
+        def handle_done(result) -> None:
+            self._set_busy(False)
+            on_done(result)
+
+        def handle_failed(message: str) -> None:
+            self._set_busy(False)
+            self._notify(f"操作失败：{message}", warning=True)
+
+        def cleanup() -> None:
+            if self._thread is thread:
+                self._thread = None
+            thread.deleteLater()
+
+        thread.done.connect(handle_done)
+        thread.failed.connect(handle_failed)
+        thread.finished.connect(cleanup)
+        thread.start()
+
+    def change_now(self) -> None:
+        self.auto_update(notify=True, force_apply=True)
+
+    def auto_update(
+        self,
+        force_download: bool = False,
+        force_apply: bool = False,
+        notify: bool = True,
+    ) -> None:
+        monitors = self.monitors.list_enabled()
+        if not monitors:
+            self._notify("未检测到可用显示器", warning=True)
+            return
+        snapshot = dict(self.config.data)
+        task = FetchTask(snapshot, monitors, self.history, force_download)
+        self._start_task(
+            task,
+            lambda item: self._on_fetched(item, notify=notify, force_apply=force_apply),
+        )
+
+    def _on_fetched(self, item: WallpaperItem, notify: bool, force_apply: bool) -> None:
+        previous_api_date = str(self.config.get("last_api_date", ""))
+        self.config.set("last_check_date", _today())
+        self.config.set("last_api_date", item.date)
+        self.config.save()
+
+        unchanged = (
+            item.date == previous_api_date
+            and self.config.get("last_applied_date") == item.date
+        )
+        if not unchanged or force_apply:
+            self._apply_item(item, notify=notify)
+        else:
+            self._current = item
+            self.item_changed.emit(item)
+            self._refresh_status()
+
+    # ---------- 应用 ----------
+    def _apply_item(self, item: WallpaperItem, notify: bool) -> None:
+        monitors = self.monitors.list_enabled()
+        if not monitors:
+            self._notify("未检测到可用显示器", warning=True)
+            return
+
+        if not self.config.get("original_wallpapers"):
+            snapshot = self.wallpaper.capture(monitors)
+            if snapshot:
+                self.config.set("original_wallpapers", json.dumps(snapshot, ensure_ascii=False))
+                self.config.save()
+
+        dark = self.wallpaper.is_dark() and bool(self.config.get("night_mode", True))
+        all_monitors = bool(self.config.get("all_monitors", True))
+        primary = self.monitors.primary_name()
+        mapping: dict[str, str] = {}
+        for monitor in monitors:
+            if not all_monitors and monitor.name != primary:
+                continue
+            files = item.monitors.get(monitor.name) or {}
+            target = files.get("night" if dark else "day") or files.get("day") or item.source
+            if target and Path(target).exists():
+                mapping[monitor.name] = target
+        if not mapping:
+            self._notify("壁纸文件缺失，请重新下载", warning=True)
+            return
+
+        try:
+            self.wallpaper.apply(mapping)
+        except Exception as exc:
+            self._notify(f"设置壁纸失败：{exc}", warning=True)
+            return
+
+        self._current = item
+        self.config.set("active", True)
+        self.config.set("last_applied_date", item.date)
+        self.config.save()
+        self.history.set_current(item.date)
+        self.item_changed.emit(item)
+        self._refresh_status()
+
+        if notify:
+            title = item.title or APP_NAME
+            message = f"已更换为 {_human_date(item.date)} 壁纸\n{title}"
+            copyright_text = item.copyright.strip()
+            if copyright_text:
+                message += f"\n{copyright_text[:80]}"
+            self._notify(message)
+
+    def _on_theme_changed(self, _dark: bool) -> None:
+        if not self.config.get("active") or not self.config.get("night_mode", True):
+            return
+        if self._current is not None:
+            self._apply_item(self._current, notify=False)
+
+    # ---------- 历史切换 ----------
+    def navigate(self, step: int) -> None:
+        items = self.history.items()
+        if not items:
+            self._notify("暂无可切换的历史壁纸", warning=True)
+            return
+        current_date = self._current.date if self._current else ""
+        index = next(
+            (position for position, item in enumerate(items) if item.date == current_date),
+            0,
+        )
+        index = (index + step) % len(items)
+        self._apply_item(items[index], notify=True)
+
+    def apply_history_item(self, item: WallpaperItem) -> None:
+        if not item.primary_file() or not Path(item.primary_file()).exists():
+            self._notify("这张壁纸文件已被删除", warning=True)
+            return
+        self._apply_item(item, notify=True)
+
+    def restore_original(self) -> None:
+        snapshot_text = str(self.config.get("original_wallpapers", ""))
+        if not snapshot_text:
+            self._notify("没有可恢复的原壁纸记录", warning=True)
+            return
+        try:
+            snapshot = json.loads(snapshot_text)
+            self.wallpaper.restore(snapshot)
+        except Exception as exc:
+            self._notify(f"恢复原壁纸失败：{exc}", warning=True)
+            return
+        self.config.set("active", False)
+        self.config.set("last_applied_date", "")
+        self.config.save()
+        self.history.set_current("")
+        self._refresh_status()
+        self._notify("已恢复更换必应壁纸前的原壁纸")
+
+    def delete_history_item(self, item: WallpaperItem) -> None:
+        self.history.remove(item.date, self.config.save_dir)
+        if self._current is not None and self._current.date == item.date:
+            self._current = self.history.current()
+        self.item_changed.emit(self._current)
+        self._refresh_status()
+
+    # ---------- 设置 ----------
+    def save_settings(self, values: dict[str, Any]) -> None:
+        autostart_enabled = bool(values.pop("autostart", autostart.is_enabled()))
+        market_changed = values.get("market") != self.config.market
+        auto_was_enabled = bool(self.config.get("auto_daily", True))
+        night_changed = bool(values.get("night_mode")) != bool(self.config.get("night_mode"))
+        monitors_changed = bool(values.get("all_monitors")) != bool(
+            self.config.get("all_monitors")
+        )
+
+        self.config.update(values)
+        self.config.save()
+        autostart.set_enabled(autostart_enabled)
+
+        if self._current is not None and bool(self.config.get("active")):
+            if night_changed or monitors_changed:
+                self._apply_item(self._current, notify=False)
+
+        if bool(self.config.get("auto_daily", True)) and (
+            market_changed or not auto_was_enabled
+        ):
+            self.auto_update(
+                force_download=market_changed,
+                force_apply=market_changed,
+                notify=False,
+            )
+        elif night_changed and bool(self.config.get("night_mode")) and self._current is not None:
+            # 刚开启夜间版本时为当前壁纸补生成夜间图
+            self.auto_update(force_apply=True, notify=False)
+        self._refresh_status()
+
+    def set_autostart(self, enabled: bool) -> None:
+        autostart.set_enabled(enabled)
+
+    def mark_current_from_history(self) -> None:
+        self._current = self.history.current()
+        self.item_changed.emit(self._current)
+        self._refresh_status()

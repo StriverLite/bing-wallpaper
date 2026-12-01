@@ -1,0 +1,15 @@
+# 构建与运行产物
+.build/
+dist/
+packaging/root/
+*.deb
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store

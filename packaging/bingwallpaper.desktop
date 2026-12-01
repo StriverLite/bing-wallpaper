@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=必应壁纸
+Name[en_US]=Bing Wallpaper
+Comment=每天自动下载必应壁纸，并按显示器原生分辨率裁剪
+Exec=/usr/bin/bingwallpaper
+Icon=com.striverlite.bingwallpaper
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+X-Deepin-AppID=com.striverlite.bingwallpaper
