@@ -99,6 +99,41 @@ class FetchTask:
         return item
 
 
+class RenderNightTask:
+    """为指定历史条目补生成夜间版本，不联网、不改变当前日期。"""
+
+    def __init__(
+        self,
+        item: WallpaperItem,
+        history: HistoryRepository,
+        monitors: list[Monitor],
+        keep_days: int,
+        save_dir: Path,
+    ):
+        self.item = item
+        self.history = history
+        self.monitors = monitors
+        self.keep_days = keep_days
+        self.save_dir = save_dir
+
+    def __call__(self) -> WallpaperItem:
+        source = Path(self.item.source)
+        if not source.exists():
+            raise RuntimeError("源图缺失，无法生成夜间版本")
+        builder = ImageBuilder(source)
+        directory = Path(self.item.directory)
+        files: dict[str, dict[str, str]] = {}
+        for monitor in self.monitors:
+            files[monitor.name] = builder.build(
+                monitor, directory, with_night=True
+            )
+        self.item.monitors = files
+        self.history.upsert(
+            self.item, keep_days=self.keep_days, save_dir=self.save_dir
+        )
+        return self.item
+
+
 class BingWallpaperController(QObject):
     item_changed = Signal(object)
     status_changed = Signal(str)
@@ -454,7 +489,10 @@ class BingWallpaperController(QObject):
         autostart.set_enabled(autostart_enabled)
 
         if self._current is not None and bool(self.config.get("active")):
-            if night_changed or monitors_changed:
+            night_enabled = bool(self.config.get("night_mode"))
+            if night_changed and night_enabled:
+                self._rebuild_night(self._current)
+            elif night_changed or monitors_changed:
                 self._apply_item(self._current, notify=False)
 
         if bool(self.config.get("auto_daily", True)) and (
@@ -465,10 +503,22 @@ class BingWallpaperController(QObject):
                 force_apply=market_changed,
                 notify=False,
             )
-        elif night_changed and bool(self.config.get("night_mode")) and self._current is not None:
-            # 刚开启夜间版本时为当前壁纸补生成夜间图
-            self.auto_update(force_apply=True, notify=False)
         self._refresh_status()
+
+    def _rebuild_night(self, item: WallpaperItem) -> None:
+        """只为当前这张图补夜间版本，避免切回今天的最新壁纸。"""
+        monitors = self.monitors.list_enabled()
+        if not monitors:
+            self._notify("未检测到可用显示器", warning=True)
+            return
+        task = RenderNightTask(
+            item,
+            self.history,
+            monitors,
+            int(self.config.get("keep_days", 30)),
+            Path(self.config["save_dir"]).expanduser(),
+        )
+        self._start_task(task, lambda result: self._apply_item(result, notify=False))
 
     def set_autostart(self, enabled: bool) -> None:
         autostart.set_enabled(enabled)
