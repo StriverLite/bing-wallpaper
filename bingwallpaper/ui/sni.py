@@ -58,7 +58,8 @@ class MenuModel:
         self._status = "正在获取今日壁纸…"
         self._busy = False
         self._autostart = False
-        self._has_history = False
+        self._can_previous = False
+        self._can_next = False
         self._has_original = False
 
     @property
@@ -77,7 +78,8 @@ class MenuModel:
         status: str | None = None,
         busy: bool | None = None,
         autostart: bool | None = None,
-        has_history: bool | None = None,
+        can_previous: bool | None = None,
+        can_next: bool | None = None,
         has_original: bool | None = None,
     ) -> bool:
         with self._lock:
@@ -86,7 +88,8 @@ class MenuModel:
                 ("_status", status),
                 ("_busy", busy),
                 ("_autostart", autostart),
-                ("_has_history", has_history),
+                ("_can_previous", can_previous),
+                ("_can_next", can_next),
                 ("_has_original", has_original),
             ):
                 if value is not None and getattr(self, name) != value:
@@ -105,12 +108,12 @@ class MenuModel:
                 self._item(
                     ITEM_PREV,
                     label="上一张壁纸",
-                    enabled=self._has_history and not self._busy,
+                    enabled=self._can_previous and not self._busy,
                 ),
                 self._item(
                     ITEM_NEXT,
                     label="下一张壁纸",
-                    enabled=self._has_history and not self._busy,
+                    enabled=self._can_next and not self._busy,
                 ),
                 self._item(ITEM_GALLERY, label="打开图库", enabled=True),
                 self._item(

@@ -41,6 +41,7 @@ def default_config() -> dict[str, Any]:
         "last_api_date": "",
         "last_applied_date": "",
         "original_wallpapers": "",
+        "archive_dates": "",
         "active": False,
     }
 

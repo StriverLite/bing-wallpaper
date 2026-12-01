@@ -45,7 +45,8 @@ class TrayController(QObject):
 
         self.model.update(
             autostart=self._autostart_checked,
-            has_history=bool(controller.history.items()),
+            can_previous=controller.can_previous,
+            can_next=controller.can_next,
             has_original=bool(controller.config.get("original_wallpapers")),
         )
 
@@ -53,6 +54,7 @@ class TrayController(QObject):
         self.bridge.activated.connect(lambda: self.gallery_requested.emit())
         controller.busy_changed.connect(self.set_busy)
         controller.status_changed.connect(self.update_status)
+        controller.navigation_changed.connect(self.set_navigation)
 
         self.sni.start()
 
@@ -70,9 +72,14 @@ class TrayController(QObject):
         elided = metrics.elidedText(text, Qt.ElideRight, TITLE_MAX_WIDTH)
         self.model.update(
             status=elided,
-            has_history=bool(self.controller.history.items()),
+            can_previous=self.controller.can_previous,
+            can_next=self.controller.can_next,
             has_original=bool(self.controller.config.get("original_wallpapers")),
         )
+        self.sni.notify_layout_changed()
+
+    def set_navigation(self, can_previous: bool, can_next: bool) -> None:
+        self.model.update(can_previous=can_previous, can_next=can_next)
         self.sni.notify_layout_changed()
 
     def set_busy(self, busy: bool) -> None:

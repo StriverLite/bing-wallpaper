@@ -39,17 +39,30 @@ class FetchTask:
         monitors: list[Monitor],
         history: HistoryRepository,
         force_download: bool = False,
+        target_date: str = "",
     ):
         self.config = config_snapshot
         self.monitors = monitors
         self.history = history
         self.force_download = force_download
+        self.target_date = target_date
+        self.archive_dates: list[str] = []
 
     def __call__(self) -> WallpaperItem:
         market = str(self.config.get("market", "zh-CN"))
         night_mode = bool(self.config.get("night_mode", True))
         save_dir = Path(self.config["save_dir"]).expanduser()
-        meta = bing.fetch_meta(market)
+        archive = bing.fetch_archive(market)
+        self.archive_dates = [meta["date"] for meta in archive if meta["date"]]
+        if self.target_date:
+            meta = next(
+                (entry for entry in archive if entry["date"] == self.target_date),
+                None,
+            )
+            if meta is None:
+                raise RuntimeError(f"必应归档中没有 {self.target_date}")
+        else:
+            meta = archive[0]
         date = meta["date"] or _today()
         directory = save_dir / date
         source = directory / "source.jpg"
@@ -91,6 +104,7 @@ class BingWallpaperController(QObject):
     status_changed = Signal(str)
     notify_requested = Signal(str, bool)
     busy_changed = Signal(bool)
+    navigation_changed = Signal(bool, bool)
 
     def __init__(
         self,
@@ -136,12 +150,44 @@ class BingWallpaperController(QObject):
     def current(self) -> WallpaperItem | None:
         return self._current
 
+    @property
+    def can_previous(self) -> bool:
+        """已知日期中存在更早的一天。"""
+        current = self._current
+        if current is None:
+            return False
+        return any(date < current.date for date in self._known_dates())
+
+    @property
+    def can_next(self) -> bool:
+        """已知日期中存在更新的一天。"""
+        current = self._current
+        if current is None:
+            return False
+        return any(date > current.date for date in self._known_dates())
+
+    def _known_dates(self) -> set[str]:
+        """历史记录与最近一次归档列表的并集，用于判断前后边界。"""
+        dates = {item.date for item in self.history.items() if item.date}
+        raw = str(self.config.get("archive_dates", ""))
+        if raw:
+            try:
+                stored = json.loads(raw)
+                if isinstance(stored, list):
+                    dates.update(str(day) for day in stored if day)
+            except ValueError:
+                pass
+        if self._current is not None and self._current.date:
+            dates.add(self._current.date)
+        return dates
+
     def _refresh_status(self) -> None:
         if self._current is None:
             self.status_changed.emit("尚未下载壁纸")
-            return
-        title = self._current.title or "今日壁纸"
-        self.status_changed.emit(f"{_human_date(self._current.date)} · {title}")
+        else:
+            title = self._current.title or "今日壁纸"
+            self.status_changed.emit(f"{_human_date(self._current.date)} · {title}")
+        self.navigation_changed.emit(self.can_previous, self.can_next)
 
     def _notify(self, message: str, warning: bool = False) -> None:
         self.notify_requested.emit(message, warning)
@@ -151,7 +197,7 @@ class BingWallpaperController(QObject):
         self.busy_changed.emit(busy)
 
     # ---------- 任务 ----------
-    def _start_task(self, task, on_done) -> None:
+    def _start_task(self, task, on_done, on_failed=None) -> None:
         if self._busy:
             return
         self._set_busy(True)
@@ -164,7 +210,10 @@ class BingWallpaperController(QObject):
 
         def handle_failed(message: str) -> None:
             self._set_busy(False)
-            self._notify(f"操作失败：{message}", warning=True)
+            if on_failed is not None:
+                on_failed(message)
+            else:
+                self._notify(f"操作失败：{message}", warning=True)
 
         def cleanup() -> None:
             if self._thread is thread:
@@ -193,13 +242,25 @@ class BingWallpaperController(QObject):
         task = FetchTask(snapshot, monitors, self.history, force_download)
         self._start_task(
             task,
-            lambda item: self._on_fetched(item, notify=notify, force_apply=force_apply),
+            lambda item: self._on_fetched(
+                item,
+                notify=notify,
+                force_apply=force_apply,
+                archive_dates=task.archive_dates,
+            ),
         )
 
-    def _on_fetched(self, item: WallpaperItem, notify: bool, force_apply: bool) -> None:
+    def _on_fetched(
+        self,
+        item: WallpaperItem,
+        notify: bool,
+        force_apply: bool,
+        archive_dates: list[str] | None = None,
+    ) -> None:
         previous_api_date = str(self.config.get("last_api_date", ""))
         self.config.set("last_check_date", _today())
         self.config.set("last_api_date", item.date)
+        self._remember_archive(archive_dates or [])
         self.config.save()
 
         unchanged = (
@@ -271,17 +332,79 @@ class BingWallpaperController(QObject):
 
     # ---------- 历史切换 ----------
     def navigate(self, step: int) -> None:
-        items = self.history.items()
-        if not items:
-            self._notify("暂无可切换的历史壁纸", warning=True)
+        """step > 0 切到更早一张，step < 0 切到更新一张，边界外不动。"""
+        if self._busy:
             return
-        current_date = self._current.date if self._current else ""
-        index = next(
-            (position for position, item in enumerate(items) if item.date == current_date),
-            0,
+        current = self._current
+        if current is None:
+            self._notify("暂无可切换的壁纸", warning=True)
+            return
+        if step > 0:
+            self._show_previous(current)
+        else:
+            self._show_next(current)
+
+    def _remember_archive(self, dates: list[str]) -> None:
+        """缓存最近一次归档的日期列表，供前后边界判断，不额外发请求。"""
+        cleaned = [date for date in dates if date]
+        if cleaned:
+            self.config.set("archive_dates", json.dumps(cleaned, ensure_ascii=False))
+
+    # ---------- 历史切换 ----------
+    def navigate(self, step: int) -> None:
+        """step > 0 切到更早一张，step < 0 切到更新一张，边界外不动。"""
+        if self._busy:
+            return
+        current = self._current
+        if current is None:
+            self._notify("暂无可切换的壁纸", warning=True)
+            return
+
+        known = sorted(self._known_dates())
+        if step > 0:
+            candidates = [date for date in known if date < current.date]
+            if not candidates:
+                self._notify("已经是最早的必应壁纸", warning=True)
+                self._refresh_status()
+                return
+            target = candidates[-1]
+        else:
+            candidates = [date for date in known if date > current.date]
+            if not candidates:
+                self._notify("已经是最新的必应壁纸", warning=True)
+                self._refresh_status()
+                return
+            target = candidates[0]
+
+        for item in self.history.items():
+            if item.date == target:
+                self._apply_item(item, notify=True)
+                return
+        self._fetch_date(target)
+
+    def _fetch_date(self, target: str) -> None:
+        """历史里没有这一天时，按归档元数据补下载并应用。"""
+        monitors = self.monitors.list_enabled()
+        if not monitors:
+            self._notify("未检测到可用显示器", warning=True)
+            return
+        task = FetchTask(
+            dict(self.config.data), monitors, self.history, target_date=target
         )
-        index = (index + step) % len(items)
-        self._apply_item(items[index], notify=True)
+
+        def handle(item: WallpaperItem) -> None:
+            self._remember_archive(task.archive_dates)
+            self.config.save()
+            self._apply_item(item, notify=True)
+
+        def handle_failed(_message: str) -> None:
+            # 归档列表已滚动（跨天），清空缓存并重新拉取，避免反复失败
+            self.config.set("archive_dates", "")
+            self.config.save()
+            self.auto_update(force_apply=False, notify=False)
+            self._notify("必应归档已更新，正在刷新列表", warning=True)
+
+        self._start_task(task, handle, handle_failed)
 
     def apply_history_item(self, item: WallpaperItem) -> None:
         if not item.primary_file() or not Path(item.primary_file()).exists():
@@ -325,6 +448,8 @@ class BingWallpaperController(QObject):
         )
 
         self.config.update(values)
+        if market_changed:
+            self.config.set("archive_dates", "")
         self.config.save()
         autostart.set_enabled(autostart_enabled)
 

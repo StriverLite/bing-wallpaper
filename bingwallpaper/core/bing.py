@@ -6,7 +6,12 @@ import json
 import urllib.request
 from typing import Any
 
-API_URL = "https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=1&mkt={market}"
+API_URL = (
+    "https://www.bing.com/HPImageArchive.aspx"
+    "?format=js&idx={idx}&n={count}&mkt={market}"
+)
+# 必应归档一次最多提供 8 张（idx 0..7），idx 0 为最新一张
+MAX_ARCHIVE_INDEX = 7
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
@@ -19,23 +24,37 @@ def http_get(url: str, timeout: int = 20) -> bytes:
         return response.read()
 
 
-def fetch_meta(market: str, timeout: int = 20) -> dict[str, Any]:
-    payload = json.loads(http_get(API_URL.format(market=market), timeout).decode("utf-8-sig"))
-    images = payload.get("images") or []
+def _parse_images(payload: bytes, market: str) -> list[dict[str, Any]]:
+    data = json.loads(payload.decode("utf-8-sig"))
+    images = data.get("images") or []
     if not images:
         raise RuntimeError("必应接口未返回图片信息")
-    image = images[0]
-    urlbase = image.get("urlbase")
-    if not urlbase:
+    result = []
+    for image in images:
+        urlbase = image.get("urlbase")
+        if not urlbase:
+            continue
+        result.append(
+            {
+                "date": str(image.get("startdate") or ""),
+                "urlbase": str(urlbase),
+                "title": str(image.get("title") or ""),
+                "copyright": str(image.get("copyright") or ""),
+                "copyrightlink": str(image.get("copyrightlink") or ""),
+                "market": market,
+            }
+        )
+    if not result:
         raise RuntimeError("必应接口缺少图片地址")
-    return {
-        "date": str(image.get("startdate") or ""),
-        "urlbase": str(urlbase),
-        "title": str(image.get("title") or ""),
-        "copyright": str(image.get("copyright") or ""),
-        "copyrightlink": str(image.get("copyrightlink") or ""),
-        "market": market,
-    }
+    return result
+
+
+def fetch_archive(market: str, timeout: int = 20) -> list[dict[str, Any]]:
+    """一次取回必应归档列表（最新在前），用于判断前后边界。"""
+    payload = http_get(
+        API_URL.format(idx=0, count=MAX_ARCHIVE_INDEX + 1, market=market), timeout
+    )
+    return _parse_images(payload, market)
 
 
 def candidate_urls(urlbase: str) -> list[str]:
