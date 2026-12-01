@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -37,6 +38,13 @@ class SettingsDialog(QDialog):
         self.setWindowTitle(f"{APP_NAME}设置")
         self.setWindowIcon(app_icon())
         self.setModal(False)
+        # 普通窗口类型，Deepin 任务栏才会出现条目，避免被其他窗口盖住后找不到
+        self.setWindowFlags(
+            Qt.Window
+            | Qt.WindowTitleHint
+            | Qt.WindowSystemMenuHint
+            | Qt.WindowCloseButtonHint
+        )
 
         layout = QVBoxLayout(self)
         form = QFormLayout()

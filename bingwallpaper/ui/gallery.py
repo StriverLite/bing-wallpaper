@@ -60,6 +60,13 @@ class GalleryDialog(QDialog):
         self.controller = controller
         self.setWindowTitle(f"{APP_NAME}图库")
         self.setWindowIcon(app_icon())
+        # 普通窗口类型，Deepin 任务栏才会出现条目
+        self.setWindowFlags(
+            Qt.Window
+            | Qt.WindowTitleHint
+            | Qt.WindowSystemMenuHint
+            | Qt.WindowCloseButtonHint
+        )
         self.setFixedSize(920, 600)
 
         layout = QVBoxLayout(self)
