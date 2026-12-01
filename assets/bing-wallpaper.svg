@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="base" x1="96" y1="40" x2="430" y2="472" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#46A2FF"/>
+      <stop offset="0.55" stop-color="#1276E8"/>
+      <stop offset="1" stop-color="#0A4AA8"/>
+    </linearGradient>
+    <radialGradient id="gloss" cx="150" cy="84" r="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sky" x1="256" y1="132" x2="256" y2="330" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8CCBFF"/>
+      <stop offset="0.52" stop-color="#CFE9FF"/>
+      <stop offset="1" stop-color="#FFE3B8"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="0.36" cy="0.3" r="0.82">
+      <stop offset="0" stop-color="#FFF8DA"/>
+      <stop offset="0.58" stop-color="#FFD46A"/>
+      <stop offset="1" stop-color="#FFAE3C"/>
+    </radialGradient>
+    <radialGradient id="sunGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFE08A" stop-opacity="0.55"/>
+      <stop offset="0.55" stop-color="#FFD46A" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#FFD46A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="far" x1="256" y1="240" x2="256" y2="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#A8D8F2"/>
+      <stop offset="1" stop-color="#7CB9DC"/>
+    </linearGradient>
+    <linearGradient id="near" x1="256" y1="296" x2="256" y2="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3F94BE"/>
+      <stop offset="1" stop-color="#256C93"/>
+    </linearGradient>
+    <linearGradient id="fore" x1="256" y1="344" x2="256" y2="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1B5B7A"/>
+      <stop offset="1" stop-color="#0E3B52"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="256" y1="132" x2="256" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="card">
+      <rect x="104" y="132" width="304" height="248" rx="28"/>
+    </clipPath>
+    <filter id="cardShadow" x="-32%" y="-32%" width="164%" height="176%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#04295A" flood-opacity="0.42"/>
+    </filter>
+  </defs>
+
+  <rect x="16" y="16" width="480" height="480" rx="120" fill="url(#base)"/>
+  <rect x="16" y="16" width="480" height="480" rx="120" fill="url(#gloss)"/>
+  <rect x="17.5" y="17.5" width="477" height="477" rx="118.5" fill="none"
+        stroke="#FFFFFF" stroke-opacity="0.20" stroke-width="3"/>
+
+  <g filter="url(#cardShadow)">
+    <rect x="104" y="132" width="304" height="248" rx="28" fill="#FFFFFF"/>
+  </g>
+
+  <g clip-path="url(#card)">
+    <rect x="104" y="132" width="304" height="248" fill="url(#sky)"/>
+    <circle cx="352" cy="208" r="52" fill="url(#sunGlow)"/>
+    <circle cx="352" cy="208" r="30" fill="url(#sun)"/>
+    <path d="M104 380 L104 332 L178 238 L216 290 L262 244 L350 336 L408 336 L408 380 Z" fill="url(#far)"/>
+    <path d="M104 380 L104 352 L150 314 L196 348 L238 300 L288 352 L332 322 L384 364 L408 352 L408 380 Z" fill="url(#near)"/>
+    <path d="M104 380 L104 362 Q184 342 258 360 T408 354 L408 380 Z" fill="url(#fore)"/>
+    <rect x="104" y="132" width="304" height="168" fill="url(#sheen)"/>
+  </g>
+
+  <rect x="104" y="132" width="304" height="248" rx="28" fill="none"
+        stroke="#FFFFFF" stroke-opacity="0.62" stroke-width="2.5"/>
+</svg>
