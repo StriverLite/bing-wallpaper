@@ -7,7 +7,7 @@ from pathlib import Path
 
 APP_ID = "com.striverlite.bingwallpaper"
 APP_NAME = "必应壁纸"
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
