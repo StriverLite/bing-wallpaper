@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,17 @@ from .tasks import TaskThread
 
 def _today() -> str:
     return datetime.now().strftime("%Y%m%d")
+
+
+def _shift_date(value: str, days: int) -> str:
+    moment = datetime.strptime(value, "%Y%m%d")
+    return (moment + timedelta(days=days)).strftime("%Y%m%d")
+
+
+def _days_between(later: str, earlier: str) -> int:
+    return (
+        datetime.strptime(later, "%Y%m%d") - datetime.strptime(earlier, "%Y%m%d")
+    ).days
 
 
 def _human_date(value: str) -> str:
@@ -53,17 +64,21 @@ class FetchTask:
         night_mode = bool(self.config.get("night_mode", True))
         save_dir = Path(self.config["save_dir"]).expanduser()
         archive = bing.fetch_archive(market)
-        self.archive_dates = [meta["date"] for meta in archive if meta["date"]]
+        today = _today()
+        # 必应 startdate 比本地日期滞后一天；文件夹与展示统一按本地日期，
+        # 用归档位置回推每一天，避免“今天的文件夹显示成昨天”。
+        self.archive_dates = [
+            _shift_date(today, -offset) for offset in range(len(archive))
+        ]
         if self.target_date:
-            meta = next(
-                (entry for entry in archive if entry["date"] == self.target_date),
-                None,
-            )
-            if meta is None:
+            offset = _days_between(today, self.target_date)
+            if offset < 0 or offset >= len(archive):
                 raise RuntimeError(f"必应归档中没有 {self.target_date}")
+            meta = archive[offset]
+            date = self.target_date
         else:
             meta = archive[0]
-        date = meta["date"] or _today()
+            date = today
         directory = save_dir / date
         source = directory / "source.jpg"
 
