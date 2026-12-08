@@ -24,6 +24,7 @@ class WallpaperItem:
     copyright: str = ""
     copyrightlink: str = ""
     market: str = "zh-CN"
+    bing_date: str = ""
     source: str = ""
     directory: str = ""
     # monitor 名称 -> {"day": 日间图路径, "night": 夜间图路径}
@@ -36,6 +37,7 @@ class WallpaperItem:
             "copyright": self.copyright,
             "copyrightlink": self.copyrightlink,
             "market": self.market,
+            "bing_date": self.bing_date,
             "source": self.source,
             "directory": self.directory,
             "monitors": self.monitors,
@@ -49,6 +51,7 @@ class WallpaperItem:
             copyright=str(data.get("copyright", "")),
             copyrightlink=str(data.get("copyrightlink", "")),
             market=str(data.get("market", "zh-CN")),
+            bing_date=str(data.get("bing_date", "")),
             source=str(data.get("source", "")),
             directory=str(data.get("directory", "")),
             monitors=dict(data.get("monitors") or {}),

@@ -20,6 +20,12 @@ from .models import Monitor, WallpaperItem
 from .tasks import TaskThread
 
 
+# 必应每个地区每天只更新一张：切换成功后当天不再请求；
+# 尚未切换时每 30 分钟只取一次元数据重试，避免高频请求。
+DAILY_RETRY_MS = 30 * 60 * 1000
+MIDNIGHT_CHECK_MINUTE = 5
+
+
 def _today() -> str:
     return datetime.now().strftime("%Y%m%d")
 
@@ -58,6 +64,7 @@ class FetchTask:
         self.force_download = force_download
         self.target_date = target_date
         self.archive_dates: list[str] = []
+        self.latest_bing_date = ""
 
     def __call__(self) -> WallpaperItem:
         market = str(self.config.get("market", "zh-CN"))
@@ -65,6 +72,7 @@ class FetchTask:
         save_dir = Path(self.config["save_dir"]).expanduser()
         archive = bing.fetch_archive(market)
         today = _today()
+        self.latest_bing_date = str(archive[0].get("date") or "")
         # 必应 startdate 比本地日期滞后一天；文件夹与展示统一按本地日期，
         # 用归档位置回推每一天，避免“今天的文件夹显示成昨天”。
         self.archive_dates = [
@@ -102,6 +110,7 @@ class FetchTask:
             copyright=meta["copyright"],
             copyrightlink=meta["copyrightlink"],
             market=market,
+            bing_date=str(meta.get("date") or ""),
             source=str(source),
             directory=str(directory),
             monitors=monitor_files,
@@ -178,6 +187,16 @@ class BingWallpaperController(QObject):
         self._theme_timer.timeout.connect(self.wallpaper.poll_theme)
         self._theme_timer.start()
 
+        self._daily_timer = QTimer(self)
+        self._daily_timer.setInterval(DAILY_RETRY_MS)
+        self._daily_timer.timeout.connect(self.check_daily)
+        self._daily_timer.start()
+
+        self._midnight_timer = QTimer(self)
+        self._midnight_timer.setSingleShot(True)
+        self._midnight_timer.timeout.connect(self._on_midnight)
+        self._schedule_midnight()
+
         self.wallpaper.theme_changed.connect(self._on_theme_changed)
         self._refresh_status()
 
@@ -186,14 +205,42 @@ class BingWallpaperController(QObject):
         if self._current is None:
             self._current = self.history.current()
         if auto and bool(self.config.get("auto_daily", True)):
-            self.auto_update(force_apply=True, notify=False)
+            self.check_daily(notify=False)
         elif self._current is not None and bool(self.config.get("active")):
             self._apply_item(self._current, notify=False)
 
     def shutdown(self) -> None:
         self._theme_timer.stop()
+        self._daily_timer.stop()
+        self._midnight_timer.stop()
         if self._thread is not None and self._thread.isRunning():
             self._thread.wait(3000)
+
+    def _schedule_midnight(self) -> None:
+        now = datetime.now()
+        next_run = (now + timedelta(days=1)).replace(
+            hour=0, minute=MIDNIGHT_CHECK_MINUTE, second=0, microsecond=0
+        )
+        delay = max(int((next_run - now).total_seconds() * 1000), 1000)
+        self._midnight_timer.start(delay)
+
+    def _on_midnight(self) -> None:
+        self.check_daily(notify=True)
+        self._schedule_midnight()
+
+    def check_daily(self, notify: bool = True) -> None:
+        """每天切换一次：已切换、用户手动浏览或必应未发布新图时都不请求。"""
+        if not bool(self.config.get("auto_daily", True)):
+            return
+        if self._busy:
+            return
+        applied_today = str(self.config.get("last_applied_date", "")) == _today()
+        pending = bool(self.config.get("pending_daily_refresh"))
+        if applied_today and not pending:
+            return
+        if str(self.config.get("manual_hold_date", "")) == _today():
+            return
+        self.auto_update(notify=notify, daily_check=True)
 
     # ---------- 状态 ----------
     @property
@@ -283,6 +330,7 @@ class BingWallpaperController(QObject):
         force_download: bool = False,
         force_apply: bool = False,
         notify: bool = True,
+        daily_check: bool = False,
     ) -> None:
         monitors = self.monitors.list_enabled()
         if not monitors:
@@ -297,6 +345,8 @@ class BingWallpaperController(QObject):
                 notify=notify,
                 force_apply=force_apply,
                 archive_dates=task.archive_dates,
+                latest_bing_date=task.latest_bing_date,
+                daily_check=daily_check,
             ),
         )
 
@@ -306,11 +356,33 @@ class BingWallpaperController(QObject):
         notify: bool,
         force_apply: bool,
         archive_dates: list[str] | None = None,
+        latest_bing_date: str = "",
+        daily_check: bool = False,
     ) -> None:
         previous_api_date = str(self.config.get("last_api_date", ""))
         self.config.set("last_check_date", _today())
-        self.config.set("last_api_date", item.date)
         self._remember_archive(archive_dates or [])
+
+        if daily_check:
+            applied_bing_date = str(self.config.get("last_bing_date", ""))
+            if latest_bing_date and latest_bing_date == applied_bing_date:
+                # 必应还没发布今天的新图，保留当前壁纸，等下一次重试
+                self.config.save()
+                return
+            self.config.set("last_api_date", item.date)
+            self.config.set("manual_hold_date", "")
+            self.config.set("pending_daily_refresh", "")
+            self.config.save()
+            self._apply_item(item, notify=notify)
+            return
+
+        self.config.set("last_api_date", item.date)
+        if item.date == _today():
+            fresh = bool(latest_bing_date) and latest_bing_date != str(
+                self.config.get("last_bing_date", "")
+            )
+            # 手动换到一张尚未更新的图时，保持轮询直到官方发布新图
+            self.config.set("pending_daily_refresh", "" if fresh else "1")
         self.config.save()
 
         unchanged = (
@@ -361,6 +433,11 @@ class BingWallpaperController(QObject):
         self._current = item
         self.config.set("active", True)
         self.config.set("last_applied_date", item.date)
+        if item.date == _today():
+            # 记录今天实际应用的必应图片，用于判断官方是否已换新图
+            if item.bing_date:
+                self.config.set("last_bing_date", item.bing_date)
+            self.config.set("manual_hold_date", "")
         self.config.save()
         self.history.set_current(item.date)
         self.item_changed.emit(item)
@@ -379,20 +456,6 @@ class BingWallpaperController(QObject):
             return
         if self._current is not None:
             self._apply_item(self._current, notify=False)
-
-    # ---------- 历史切换 ----------
-    def navigate(self, step: int) -> None:
-        """step > 0 切到更早一张，step < 0 切到更新一张，边界外不动。"""
-        if self._busy:
-            return
-        current = self._current
-        if current is None:
-            self._notify("暂无可切换的壁纸", warning=True)
-            return
-        if step > 0:
-            self._show_previous(current)
-        else:
-            self._show_next(current)
 
     def _remember_archive(self, dates: list[str]) -> None:
         """缓存最近一次归档的日期列表，供前后边界判断，不额外发请求。"""
@@ -425,6 +488,11 @@ class BingWallpaperController(QObject):
                 self._refresh_status()
                 return
             target = candidates[0]
+
+        if target != _today():
+            # 用户主动看历史时当天不再自动跳回最新
+            self.config.set("manual_hold_date", _today())
+            self.config.save()
 
         for item in self.history.items():
             if item.date == target:
@@ -460,6 +528,9 @@ class BingWallpaperController(QObject):
         if not item.primary_file() or not Path(item.primary_file()).exists():
             self._notify("这张壁纸文件已被删除", warning=True)
             return
+        if item.date != _today():
+            self.config.set("manual_hold_date", _today())
+            self.config.save()
         self._apply_item(item, notify=True)
 
     def restore_original(self) -> None:
@@ -475,6 +546,7 @@ class BingWallpaperController(QObject):
             return
         self.config.set("active", False)
         self.config.set("last_applied_date", "")
+        self.config.set("manual_hold_date", _today())
         self.config.save()
         self.history.set_current("")
         self._refresh_status()
