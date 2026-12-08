@@ -10,6 +10,7 @@ from PySide6.QtCore import QLibraryInfo, Qt, QTimer, QTranslator
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
+from . import i18n
 from .config import Config
 from .constants import APP_ID, APP_NAME, APP_VERSION, LOG_FILE
 from .controller import BingWallpaperController
@@ -17,6 +18,7 @@ from .core import autostart
 from .core.history import HistoryRepository
 from .core.monitors import MonitorService
 from .core.wallpaper import WallpaperService
+from .i18n import tr
 from .ui.gallery import GalleryDialog
 from .ui.icon import app_icon
 from .ui.settings import SettingsDialog
@@ -51,9 +53,9 @@ def _notify_running_instance(name: str, message: str) -> bool:
 
 
 class Application:
-    def __init__(self, qt_app: QApplication):
+    def __init__(self, qt_app: QApplication, config: Config):
         self.qt_app = qt_app
-        self.config = Config()
+        self.config = config
         self.history = HistoryRepository()
         self.monitors = MonitorService()
         self.wallpaper = WallpaperService()
@@ -102,8 +104,8 @@ class Application:
     def _status_text(self) -> str:
         item = self.controller.current
         if item is None:
-            return "尚未下载壁纸"
-        title = item.title or "今日壁纸"
+            return tr("status.none")
+        title = item.title or tr("status.today")
         date = item.date
         date_text = f"{date[:4]}-{date[4:6]}-{date[6:]}" if len(date) == 8 else date
         return f"{date_text} · {title}"
@@ -126,14 +128,30 @@ class Application:
             return
         dialog = SettingsDialog(self.controller)
         dialog.setAttribute(Qt.WA_DeleteOnClose)
-        dialog.accepted.connect(
-            lambda: self.tray.set_autostart_checked(autostart.is_enabled())
-        )
+        dialog.accepted.connect(self._on_settings_accepted)
         dialog.destroyed.connect(lambda: setattr(self, "settings_dialog", None))
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
         self.settings_dialog = dialog
+
+    def _on_settings_accepted(self) -> None:
+        self.tray.set_autostart_checked(autostart.is_enabled())
+        self._apply_language()
+
+    def _apply_language(self) -> None:
+        """语言变更后立即刷新所有已存在的界面与托盘文案。"""
+        before = i18n.current()
+        after = i18n.load(str(self.config.get("language", "auto")))
+        if after == before:
+            return
+        self.qt_app.setApplicationDisplayName(tr("app.name"))
+        self.tray.retranslate()
+        self.tray.update_status(self._status_text())
+        if self.settings_dialog is not None:
+            self.settings_dialog.retranslate()
+        if self.gallery_dialog is not None:
+            self.gallery_dialog.retranslate()
 
     def open_gallery(self) -> None:
         if self.gallery_dialog is not None and self.gallery_dialog.isVisible():
@@ -157,11 +175,13 @@ class Application:
 
 def main() -> int:
     _configure_logging()
+    config = Config()
+    i18n.load(str(config.get("language", "auto")))
     logging.getLogger(APP_ID).info("启动 %s %s", APP_NAME, APP_VERSION)
 
     application = QApplication(sys.argv)
     application.setApplicationName(APP_ID)
-    application.setApplicationDisplayName(APP_NAME)
+    application.setApplicationDisplayName(tr("app.name"))
     application.setApplicationVersion(APP_VERSION)
     application.setDesktopFileName(APP_ID)
     application.setWindowIcon(app_icon())
@@ -169,7 +189,10 @@ def main() -> int:
 
     translators = []
     translations_path = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
-    for name in ("qtbase_zh_CN", "qt_zh_CN"):
+    for name in (
+        f"qtbase_{i18n.current()}",
+        f"qt_{i18n.current()}",
+    ):
         translator = QTranslator(application)
         if translator.load(name, translations_path):
             application.installTranslator(translator)
@@ -180,7 +203,7 @@ def main() -> int:
     if _notify_running_instance(_instance_name(), message):
         return 0
 
-    app = Application(application)
+    app = Application(application, config)
     application._bing_wallpaper = app  # 防止被回收
     return application.exec_()
 

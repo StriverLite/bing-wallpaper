@@ -10,12 +10,12 @@ from typing import Any
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .config import Config
-from .constants import APP_NAME, DATA_DIR
 from .core import autostart, bing, downloader
 from .core.history import HistoryRepository
 from .core.imaging import ImageBuilder
 from .core.monitors import MonitorService
 from .core.wallpaper import WallpaperService
+from .i18n import tr
 from .models import Monitor, WallpaperItem
 from .tasks import TaskThread
 
@@ -44,7 +44,7 @@ def _days_between(later: str, earlier: str) -> int:
 def _human_date(value: str) -> str:
     if len(value) == 8 and value.isdigit():
         return f"{value[:4]}-{value[4:6]}-{value[6:]}"
-    return value or "未知日期"
+    return value or tr("status.unknown_date")
 
 
 class FetchTask:
@@ -81,7 +81,9 @@ class FetchTask:
         if self.target_date:
             offset = _days_between(today, self.target_date)
             if offset < 0 or offset >= len(archive):
-                raise RuntimeError(f"必应归档中没有 {self.target_date}")
+                raise RuntimeError(
+                    tr("error.archive_missing", date=self.target_date)
+                )
             meta = archive[offset]
             date = self.target_date
         else:
@@ -143,7 +145,7 @@ class RenderNightTask:
     def __call__(self) -> WallpaperItem:
         source = Path(self.item.source)
         if not source.exists():
-            raise RuntimeError("源图缺失，无法生成夜间版本")
+            raise RuntimeError(tr("error.source_missing"))
         builder = ImageBuilder(source)
         directory = Path(self.item.directory)
         files: dict[str, dict[str, str]] = {}
@@ -280,9 +282,9 @@ class BingWallpaperController(QObject):
 
     def _refresh_status(self) -> None:
         if self._current is None:
-            self.status_changed.emit("尚未下载壁纸")
+            self.status_changed.emit(tr("status.none"))
         else:
-            title = self._current.title or "今日壁纸"
+            title = self._current.title or tr("status.today")
             self.status_changed.emit(f"{_human_date(self._current.date)} · {title}")
         self.navigation_changed.emit(self.can_previous, self.can_next)
 
@@ -310,7 +312,7 @@ class BingWallpaperController(QObject):
             if on_failed is not None:
                 on_failed(message)
             else:
-                self._notify(f"操作失败：{message}", warning=True)
+                self._notify(tr("error.prefix", message=message), warning=True)
 
         def cleanup() -> None:
             if self._thread is thread:
@@ -334,7 +336,7 @@ class BingWallpaperController(QObject):
     ) -> None:
         monitors = self.monitors.list_enabled()
         if not monitors:
-            self._notify("未检测到可用显示器", warning=True)
+            self._notify(tr("error.no_monitors"), warning=True)
             return
         snapshot = dict(self.config.data)
         task = FetchTask(snapshot, monitors, self.history, force_download)
@@ -400,7 +402,7 @@ class BingWallpaperController(QObject):
     def _apply_item(self, item: WallpaperItem, notify: bool) -> None:
         monitors = self.monitors.list_enabled()
         if not monitors:
-            self._notify("未检测到可用显示器", warning=True)
+            self._notify(tr("error.no_monitors"), warning=True)
             return
 
         if not self.config.get("original_wallpapers"):
@@ -421,13 +423,13 @@ class BingWallpaperController(QObject):
             if target and Path(target).exists():
                 mapping[monitor.name] = target
         if not mapping:
-            self._notify("壁纸文件缺失，请重新下载", warning=True)
+            self._notify(tr("error.missing_files"), warning=True)
             return
 
         try:
             self.wallpaper.apply(mapping)
         except Exception as exc:
-            self._notify(f"设置壁纸失败：{exc}", warning=True)
+            self._notify(tr("error.apply_failed", error=exc), warning=True)
             return
 
         self._current = item
@@ -444,8 +446,10 @@ class BingWallpaperController(QObject):
         self._refresh_status()
 
         if notify:
-            title = item.title or APP_NAME
-            message = f"已更换为 {_human_date(item.date)} 壁纸\n{title}"
+            title = item.title or tr("app.name")
+            message = tr(
+                "info.changed", date=_human_date(item.date), title=title
+            )
             copyright_text = item.copyright.strip()
             if copyright_text:
                 message += f"\n{copyright_text[:80]}"
@@ -470,21 +474,21 @@ class BingWallpaperController(QObject):
             return
         current = self._current
         if current is None:
-            self._notify("暂无可切换的壁纸", warning=True)
+            self._notify(tr("info.no_switch"), warning=True)
             return
 
         known = sorted(self._known_dates())
         if step > 0:
             candidates = [date for date in known if date < current.date]
             if not candidates:
-                self._notify("已经是最早的必应壁纸", warning=True)
+                self._notify(tr("info.earliest"), warning=True)
                 self._refresh_status()
                 return
             target = candidates[-1]
         else:
             candidates = [date for date in known if date > current.date]
             if not candidates:
-                self._notify("已经是最新的必应壁纸", warning=True)
+                self._notify(tr("info.latest"), warning=True)
                 self._refresh_status()
                 return
             target = candidates[0]
@@ -504,7 +508,7 @@ class BingWallpaperController(QObject):
         """历史里没有这一天时，按归档元数据补下载并应用。"""
         monitors = self.monitors.list_enabled()
         if not monitors:
-            self._notify("未检测到可用显示器", warning=True)
+            self._notify(tr("error.no_monitors"), warning=True)
             return
         task = FetchTask(
             dict(self.config.data), monitors, self.history, target_date=target
@@ -520,13 +524,13 @@ class BingWallpaperController(QObject):
             self.config.set("archive_dates", "")
             self.config.save()
             self.auto_update(force_apply=False, notify=False)
-            self._notify("必应归档已更新，正在刷新列表", warning=True)
+            self._notify(tr("info.archive_refresh"), warning=True)
 
         self._start_task(task, handle, handle_failed)
 
     def apply_history_item(self, item: WallpaperItem) -> None:
         if not item.primary_file() or not Path(item.primary_file()).exists():
-            self._notify("这张壁纸文件已被删除", warning=True)
+            self._notify(tr("error.file_deleted"), warning=True)
             return
         if item.date != _today():
             self.config.set("manual_hold_date", _today())
@@ -536,13 +540,13 @@ class BingWallpaperController(QObject):
     def restore_original(self) -> None:
         snapshot_text = str(self.config.get("original_wallpapers", ""))
         if not snapshot_text:
-            self._notify("没有可恢复的原壁纸记录", warning=True)
+            self._notify(tr("error.no_original"), warning=True)
             return
         try:
             snapshot = json.loads(snapshot_text)
             self.wallpaper.restore(snapshot)
         except Exception as exc:
-            self._notify(f"恢复原壁纸失败：{exc}", warning=True)
+            self._notify(tr("error.restore_failed", error=exc), warning=True)
             return
         self.config.set("active", False)
         self.config.set("last_applied_date", "")
@@ -550,7 +554,7 @@ class BingWallpaperController(QObject):
         self.config.save()
         self.history.set_current("")
         self._refresh_status()
-        self._notify("已恢复更换必应壁纸前的原壁纸")
+        self._notify(tr("info.restored"))
 
     def delete_history_item(self, item: WallpaperItem) -> None:
         self.history.remove(item.date, self.config.save_dir)
@@ -596,7 +600,7 @@ class BingWallpaperController(QObject):
         """只为当前这张图补夜间版本，避免切回今天的最新壁纸。"""
         monitors = self.monitors.list_enabled()
         if not monitors:
-            self._notify("未检测到可用显示器", warning=True)
+            self._notify(tr("error.no_monitors"), warning=True)
             return
         task = RenderNightTask(
             item,

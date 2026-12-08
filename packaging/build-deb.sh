@@ -12,7 +12,7 @@ FCITX_PLUGIN="/usr/lib/x86_64-linux-gnu/qt6/plugins/platforminputcontexts/libfci
 
 if [[ ! -x "$DIST/bingwallpaper" ]]; then
     echo "未找到 Nuitka 产物：$DIST/bingwallpaper"
-    echo "请先执行：.build/venv/bin/python -m nuitka --standalone --enable-plugins=pyside6 --include-package=bingwallpaper --include-package=dbus_next --nofollow-import-to=tkinter,PyQt5,PySide2 --output-dir=.build/nuitka --output-filename=bingwallpaper main.py"
+    echo "请先执行：.build/venv/bin/python -m nuitka --standalone --enable-plugins=pyside6 --include-package=bingwallpaper --include-package=dbus_next --include-data-dir=bingwallpaper/locale=locale --nofollow-import-to=tkinter,PyQt5,PySide2 --output-dir=.build/nuitka --output-filename=bingwallpaper main.py"
     exit 1
 fi
 

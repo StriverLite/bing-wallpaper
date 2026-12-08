@@ -18,7 +18,8 @@ from dbus_next.service import ServiceInterface, dbus_property, method, signal
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 
-from ..constants import APP_ID, APP_NAME
+from ..constants import APP_ID
+from ..i18n import tr
 from .icon import app_icon
 
 LOGGER = logging.getLogger(APP_ID)
@@ -55,7 +56,7 @@ class MenuModel:
     def __init__(self):
         self._lock = threading.RLock()
         self._revision = 1
-        self._status = "正在获取今日壁纸…"
+        self._status = tr("tray.loading")
         self._busy = False
         self._autostart = False
         self._can_previous = False
@@ -71,6 +72,11 @@ class MenuModel:
     def status(self) -> str:
         with self._lock:
             return self._status
+
+    def invalidate(self) -> None:
+        """文案整体变化（如切换语言）时强制刷新布局。"""
+        with self._lock:
+            self._revision += 1
 
     def update(
         self,
@@ -104,33 +110,33 @@ class MenuModel:
             children = [
                 self._item(ITEM_TITLE, label=self._status, enabled=False),
                 self._separator(2),
-                self._item(ITEM_CHANGE, label="立即更换壁纸", enabled=not self._busy),
+                self._item(ITEM_CHANGE, label=tr("tray.change"), enabled=not self._busy),
                 self._item(
                     ITEM_PREV,
-                    label="上一张壁纸",
+                    label=tr("tray.prev"),
                     enabled=self._can_previous and not self._busy,
                 ),
                 self._item(
                     ITEM_NEXT,
-                    label="下一张壁纸",
+                    label=tr("tray.next"),
                     enabled=self._can_next and not self._busy,
                 ),
-                self._item(ITEM_GALLERY, label="打开图库", enabled=True),
+                self._item(ITEM_GALLERY, label=tr("tray.gallery"), enabled=True),
                 self._item(
                     ITEM_RESTORE,
-                    label="恢复原壁纸",
+                    label=tr("tray.restore"),
                     enabled=self._has_original and not self._busy,
                 ),
                 self._separator(8),
                 self._item(
                     ITEM_AUTOSTART,
-                    label="开机自动启动",
+                    label=tr("tray.autostart"),
                     enabled=True,
                     toggle=self._autostart,
                 ),
-                self._item(ITEM_SETTINGS, label="设置", enabled=True),
+                self._item(ITEM_SETTINGS, label=tr("tray.settings"), enabled=True),
                 self._separator(11),
-                self._item(ITEM_QUIT, label="退出", enabled=True),
+                self._item(ITEM_QUIT, label=tr("tray.quit"), enabled=True),
             ]
             return self._revision, self._node(
                 0, {"children-display": Variant("s", "submenu")}, children
@@ -192,7 +198,7 @@ class SniInterface(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def Title(self) -> "s":
-        return APP_NAME
+        return tr("app.name")
 
     @dbus_property(access=PropertyAccess.READ)
     def Status(self) -> "s":
@@ -236,7 +242,7 @@ class SniInterface(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def ToolTip(self) -> "(sa(iiay)ss)":
-        return ["", [], APP_NAME, self._model.status]
+        return ["", [], tr("app.name"), self._model.status]
 
     @dbus_property(access=PropertyAccess.READ)
     def ItemIsMenu(self) -> "b":
@@ -264,7 +270,7 @@ class SniInterface(ServiceInterface):
 
     @signal()
     def NewTitle(self) -> "s":
-        return APP_NAME
+        return tr("app.name")
 
     @signal()
     def NewIcon(self) -> "":
@@ -362,6 +368,7 @@ class SniTray:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._bus: MessageBus | None = None
         self._menu_interface: DBusMenuInterface | None = None
+        self._sni_interface: SniInterface | None = None
         self._thread = threading.Thread(target=self._thread_main, daemon=True)
         self._service_name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
 
@@ -380,6 +387,20 @@ class SniTray:
         def emit() -> None:
             if self._menu_interface is not None:
                 self._menu_interface.LayoutUpdated(self._model.revision, 0)
+
+        loop.call_soon_threadsafe(emit)
+
+    def notify_metadata_changed(self) -> None:
+        """语言切换后刷新 SNI 标题与工具提示。"""
+        loop = self._loop
+        if loop is None:
+            return
+
+        def emit() -> None:
+            sni = self._sni_interface
+            if sni is not None:
+                sni.NewTitle(tr("app.name"))
+                sni.NewToolTip()
 
         loop.call_soon_threadsafe(emit)
 
@@ -411,7 +432,7 @@ class SniTray:
             )
             notifications = proxy.get_interface("org.freedesktop.Notifications")
             await notifications.call_notify(
-                APP_NAME, 0, "", summary, body, [], {}, timeout
+                tr("app.name"), 0, "", summary, body, [], {}, timeout
             )
         except Exception:
             LOGGER.exception("发送通知失败")
@@ -433,6 +454,7 @@ class SniTray:
         self._bus = bus
         sni = SniInterface(self._model, self._bridge)
         menu = DBusMenuInterface(self._model, self._bridge)
+        self._sni_interface = sni
         self._menu_interface = menu
         bus.export("/StatusNotifierItem", sni)
         bus.export("/MenuBar", menu)

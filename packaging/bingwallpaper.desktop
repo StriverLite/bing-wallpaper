@@ -1,8 +1,19 @@
 [Desktop Entry]
 Type=Application
 Name=必应壁纸
+Name[zh_CN]=必应壁纸
 Name[en_US]=Bing Wallpaper
+Name[ja_JP]=Bing 壁紙
+Name[de_DE]=Bing-Hintergrundbild
+Name[fr_FR]=Fond d'écran Bing
+Name[es_ES]=Fondo de pantalla de Bing
 Comment=每天自动下载必应壁纸，并按显示器原生分辨率裁剪
+Comment[zh_CN]=每天自动下载必应壁纸，并按显示器原生分辨率裁剪
+Comment[en_US]=Download the daily Bing wallpaper and crop it to each monitor's native resolution
+Comment[ja_JP]=毎日 Bing の壁紙を自動でダウンロードし、各モニターのネイティブ解像度に合わせて切り抜きます
+Comment[de_DE]=Lädt täglich das Bing-Hintergrundbild herunter und schneidet es auf die native Auflösung jedes Monitors zu
+Comment[fr_FR]=Télécharge le fond d'écran Bing du jour et le recadre à la résolution native de chaque écran
+Comment[es_ES]=Descarga el fondo de pantalla diario de Bing y lo recorta a la resolución nativa de cada monitor
 Exec=/usr/bin/bingwallpaper
 Icon=com.striverlite.bingwallpaper
 Terminal=false

@@ -5,9 +5,9 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QFont, QFontMetrics
 
-from ..constants import APP_NAME
 from ..controller import BingWallpaperController
 from ..core import autostart
+from ..i18n import tr
 from .sni import (
     ITEM_AUTOSTART,
     ITEM_CHANGE,
@@ -67,7 +67,7 @@ class TrayController(QObject):
 
     def update_status(self, status: str) -> None:
         metrics = QFontMetrics(QFont())
-        text = status or APP_NAME
+        text = status or tr("app.name")
         # 固定像素宽度省略，避免菜单宽度随标题长度变化
         elided = metrics.elidedText(text, Qt.ElideRight, TITLE_MAX_WIDTH)
         self.model.update(
@@ -76,6 +76,12 @@ class TrayController(QObject):
             can_next=self.controller.can_next,
             has_original=bool(self.controller.config.get("original_wallpapers")),
         )
+        self.sni.notify_layout_changed()
+
+    def retranslate(self) -> None:
+        """语言切换后刷新菜单文案与 SNI 标题/提示。"""
+        self.model.invalidate()
+        self.sni.notify_metadata_changed()
         self.sni.notify_layout_changed()
 
     def set_navigation(self, can_previous: bool, can_next: bool) -> None:
@@ -94,7 +100,7 @@ class TrayController(QObject):
     def notify(self, message: str, warning: bool = False) -> None:
         if not warning and not self.controller.config.get("notify", True):
             return
-        self.sni.notify(APP_NAME, message)
+        self.sni.notify(tr("app.name"), message)
 
     def _on_menu_event(self, item_id: int, event: str) -> None:
         if event != "clicked":

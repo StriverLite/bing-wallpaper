@@ -10,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 
+from ..i18n import tr
 from ..models import Monitor
 
 # 夜色：先整体压暗并偏冷，再叠一层低透明度深蓝，避免纯黑死区
@@ -23,23 +24,25 @@ class ImageBuilder:
         self.source_path = Path(source_path)
         self._source = QImage(str(self.source_path))
         if self._source.isNull():
-            raise RuntimeError(f"无法读取图片：{self.source_path}")
+            raise RuntimeError(
+                tr("error.image_read", path=self.source_path)
+            )
 
     def build(self, monitor: Monitor, directory: Path, with_night: bool) -> dict[str, str]:
         if not monitor.valid:
-            raise RuntimeError("显示器尺寸无效")
+            raise RuntimeError(tr("error.invalid_monitor"))
         directory.mkdir(parents=True, exist_ok=True)
         day_image = self._crop_for(monitor)
         day_path = directory / f"{monitor.name}.jpg"
         if not day_image.save(str(day_path), "JPEG", JPEG_QUALITY):
-            raise RuntimeError(f"日间壁纸写入失败：{day_path}")
+            raise RuntimeError(tr("error.write_day", path=day_path))
 
         files = {"day": str(day_path)}
         if with_night:
             night_path = directory / f"{monitor.name}_night.jpg"
             night_image = self._night(day_image)
             if not night_image.save(str(night_path), "JPEG", JPEG_QUALITY):
-                raise RuntimeError(f"夜间壁纸写入失败：{night_path}")
+                raise RuntimeError(tr("error.write_night", path=night_path))
             files["night"] = str(night_path)
         return files
 

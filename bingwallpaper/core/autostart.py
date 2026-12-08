@@ -5,7 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from ..constants import APP_ID, APP_NAME, AUTOSTART_FILE
+from ..constants import APP_ID, AUTOSTART_FILE
+from ..i18n import tr
 
 
 def is_enabled() -> bool:
@@ -24,8 +25,8 @@ def enable() -> None:
     content = (
         "[Desktop Entry]\n"
         "Type=Application\n"
-        f"Name={APP_NAME}\n"
-        "Comment=每天自动下载并更换必应壁纸\n"
+        f"Name={tr('app.name')}\n"
+        f"Comment={tr('app.comment')}\n"
         f"Exec={_launch_command()}\n"
         f"Icon={APP_ID}\n"
         "Terminal=false\n"

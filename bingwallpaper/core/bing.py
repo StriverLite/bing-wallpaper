@@ -6,6 +6,8 @@ import json
 import urllib.request
 from typing import Any
 
+from ..i18n import tr
+
 API_URL = (
     "https://www.bing.com/HPImageArchive.aspx"
     "?format=js&idx={idx}&n={count}&mkt={market}"
@@ -28,7 +30,7 @@ def _parse_images(payload: bytes, market: str) -> list[dict[str, Any]]:
     data = json.loads(payload.decode("utf-8-sig"))
     images = data.get("images") or []
     if not images:
-        raise RuntimeError("必应接口未返回图片信息")
+        raise RuntimeError(tr("error.no_images"))
     result = []
     for image in images:
         urlbase = image.get("urlbase")
@@ -45,7 +47,7 @@ def _parse_images(payload: bytes, market: str) -> list[dict[str, Any]]:
             }
         )
     if not result:
-        raise RuntimeError("必应接口缺少图片地址")
+        raise RuntimeError(tr("error.no_url"))
     return result
 
 

@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..constants import APP_NAME
 from ..controller import BingWallpaperController
+from ..i18n import tr
 from ..models import WallpaperItem
 from .icon import app_icon
 from .widgets import ElidedLabel, elide
@@ -34,7 +34,7 @@ LABEL_WIDTH = 250
 def _human_date(value: str) -> str:
     if len(value) == 8 and value.isdigit():
         return f"{value[:4]}-{value[4:6]}-{value[6:]}"
-    return value or "未知日期"
+    return value or tr("status.unknown_date")
 
 
 def _thumbnail(path: str) -> QIcon:
@@ -58,7 +58,6 @@ class GalleryDialog(QDialog):
     def __init__(self, controller: BingWallpaperController, parent=None):
         super().__init__(parent)
         self.controller = controller
-        self.setWindowTitle(f"{APP_NAME}图库")
         self.setWindowIcon(app_icon())
         # 普通窗口类型，Deepin 任务栏才会出现条目
         self.setWindowFlags(
@@ -87,25 +86,43 @@ class GalleryDialog(QDialog):
         layout.addWidget(self.status)
 
         row = QHBoxLayout()
-        self.btn_apply = QPushButton("应用为壁纸")
-        self.btn_delete = QPushButton("删除")
-        self.btn_folder = QPushButton("打开文件夹")
-        btn_close = QPushButton("关闭")
-        for button in (self.btn_apply, self.btn_delete, self.btn_folder, btn_close):
-            button.setMinimumWidth(button.sizeHint().width())
+        self.btn_apply = QPushButton()
+        self.btn_delete = QPushButton()
+        self.btn_folder = QPushButton()
+        self.btn_close = QPushButton()
         self.btn_apply.clicked.connect(self._apply_selected)
         self.btn_delete.clicked.connect(self._delete_selected)
         self.btn_folder.clicked.connect(self._open_folder)
-        btn_close.clicked.connect(self.close)
+        self.btn_close.clicked.connect(self.close)
         row.addWidget(self.btn_apply)
         row.addWidget(self.btn_delete)
         row.addWidget(self.btn_folder)
         row.addStretch(1)
-        row.addWidget(btn_close)
+        row.addWidget(self.btn_close)
         layout.addLayout(row)
 
+        self.retranslate()
         self.controller.item_changed.connect(self._on_item_changed)
         self.refresh()
+
+    def retranslate(self) -> None:
+        self.setWindowTitle(tr("gallery.title", app=tr("app.name")))
+        self.btn_apply.setText(tr("gallery.apply"))
+        self.btn_delete.setText(tr("gallery.delete"))
+        self.btn_folder.setText(tr("gallery.folder"))
+        self.btn_close.setText(tr("gallery.close"))
+        for button in (
+            self.btn_apply,
+            self.btn_delete,
+            self.btn_folder,
+            self.btn_close,
+        ):
+            button.setMinimumWidth(0)
+            button.setMinimumWidth(button.sizeHint().width())
+        if self.list.count():
+            self.refresh()
+        else:
+            self.status.setText(tr("gallery.empty"))
 
     def refresh(self) -> None:
         self.list.clear()
@@ -115,7 +132,7 @@ class GalleryDialog(QDialog):
             preview = item.primary_file(dark=False) or item.source
             if not preview or not Path(preview).exists():
                 continue
-            title = elide(item.title or "必应壁纸", metrics, LABEL_WIDTH)
+            title = elide(item.title or tr("app.name"), metrics, LABEL_WIDTH)
             entry = QListWidgetItem(
                 _thumbnail(preview), f"{_human_date(item.date)} · {title}"
             )
@@ -125,7 +142,10 @@ class GalleryDialog(QDialog):
             self.list.addItem(entry)
 
         count = self.list.count()
-        self.status.setText(f"共 {count} 张壁纸" if count else "暂无历史壁纸，请先更换一次壁纸。")
+        if count:
+            self.status.setText(tr("gallery.count", count=count))
+        else:
+            self.status.setText(tr("gallery.empty"))
         self.btn_apply.setEnabled(count > 0)
         self.btn_delete.setEnabled(count > 0)
 
@@ -136,7 +156,9 @@ class GalleryDialog(QDialog):
     def _selected_item(self) -> WallpaperItem | None:
         current = self.list.currentItem()
         if current is None:
-            QMessageBox.information(self, APP_NAME, "请先选择一张壁纸。")
+            QMessageBox.information(
+                self, tr("app.name"), tr("gallery.select")
+            )
             return None
         return WallpaperItem.from_dict(current.data(Qt.UserRole))
 
@@ -151,8 +173,8 @@ class GalleryDialog(QDialog):
             return
         answer = QMessageBox.question(
             self,
-            APP_NAME,
-            f"确定删除 {_human_date(item.date)} 的壁纸吗？\n对应文件目录也会一并删除。",
+            tr("app.name"),
+            tr("gallery.confirm_delete", date=_human_date(item.date)),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )

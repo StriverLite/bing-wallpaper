@@ -31,6 +31,7 @@ def _pictures_dir() -> Path:
 def default_config() -> dict[str, Any]:
     return {
         "market": "zh-CN",
+        "language": "auto",
         "auto_daily": True,
         "all_monitors": True,
         "night_mode": True,
