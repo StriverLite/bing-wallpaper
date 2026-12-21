@@ -78,5 +78,6 @@
   "info.earliest": "Este es el fondo de Bing más antiguo",
   "info.latest": "Este es el fondo de Bing más reciente",
   "info.archive_refresh": "El archivo de Bing ha cambiado; actualizando la lista",
+  "info.skipped_unavailable": "El archivo de Bing no contiene una imagen para el {date}; se omitió esa fecha",
   "info.restored": "Se ha restaurado el fondo anterior"
 }

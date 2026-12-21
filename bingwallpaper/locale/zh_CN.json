@@ -78,5 +78,6 @@
   "info.earliest": "已经是最早的必应壁纸",
   "info.latest": "已经是最新的必应壁纸",
   "info.archive_refresh": "必应归档已更新，正在刷新列表",
+  "info.skipped_unavailable": "必应归档中没有 {date}，已跳过该日期",
   "info.restored": "已恢复更换必应壁纸前的原壁纸"
 }

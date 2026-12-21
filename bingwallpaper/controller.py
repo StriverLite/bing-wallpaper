@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtNetwork import QNetworkInformation
 
 from .config import Config
 from .core import autostart, bing, downloader
@@ -24,6 +26,12 @@ from .tasks import TaskThread
 # 尚未切换时每 30 分钟只取一次元数据重试，避免高频请求。
 DAILY_RETRY_MS = 30 * 60 * 1000
 MIDNIGHT_CHECK_MINUTE = 5
+# 网络失败后的快速重试：1、2、4、8、16、30 分钟，成功后恢复常规节奏。
+NETWORK_RETRY_MS = 60 * 1000
+NETWORK_RETRY_MAX_MS = DAILY_RETRY_MS
+NETWORK_RECOVERY_DELAY_MS = 1500
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _today() -> str:
@@ -194,6 +202,13 @@ class BingWallpaperController(QObject):
         self._daily_timer.timeout.connect(self.check_daily)
         self._daily_timer.start()
 
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setSingleShot(True)
+        self._retry_timer.timeout.connect(self._on_retry)
+        self._retry_delay = NETWORK_RETRY_MS
+        self._retry_daily = True
+        self._network = self._watch_network()
+
         self._midnight_timer = QTimer(self)
         self._midnight_timer.setSingleShot(True)
         self._midnight_timer.timeout.connect(self._on_midnight)
@@ -214,9 +229,79 @@ class BingWallpaperController(QObject):
     def shutdown(self) -> None:
         self._theme_timer.stop()
         self._daily_timer.stop()
+        self._retry_timer.stop()
         self._midnight_timer.stop()
         if self._thread is not None and self._thread.isRunning():
             self._thread.wait(3000)
+
+    # ---------- 网络恢复 ----------
+    def _watch_network(self):
+        """监听系统网络可达性；后端不可用时退回定时重试。"""
+        try:
+            if hasattr(QNetworkInformation, "loadDefaultBackend"):
+                loaded = QNetworkInformation.loadDefaultBackend()
+            else:  # 旧版 PySide6
+                loaded = QNetworkInformation.load(
+                    QNetworkInformation.Feature.Reachability
+                )
+            info = QNetworkInformation.instance()
+            if not loaded or info is None:
+                LOGGER.info("网络可达性监听不可用，使用定时重试")
+                return None
+            if not info.supports(QNetworkInformation.Feature.Reachability):
+                LOGGER.info("网络可达性监听不支持 Reachability，使用定时重试")
+                return None
+        except Exception:
+            LOGGER.info("网络可达性监听初始化失败，使用定时重试", exc_info=True)
+            return None
+        info.reachabilityChanged.connect(self._on_reachability_changed)
+        LOGGER.info("网络可达性监听已启用: %s", info.reachability())
+        return info
+
+    def _on_reachability_changed(self, reachability) -> None:
+        if reachability != QNetworkInformation.Reachability.Online:
+            return
+        # 刚恢复时系统可能还没完成路由/DNS，稍等再请求
+        QTimer.singleShot(NETWORK_RECOVERY_DELAY_MS, self._on_network_online)
+
+    def _on_network_online(self) -> None:
+        if self._busy:
+            QTimer.singleShot(NETWORK_RECOVERY_DELAY_MS, self._on_network_online)
+            return
+        had_retry = self._retry_timer.isActive()
+        self._retry_timer.stop()
+        self._retry_delay = NETWORK_RETRY_MS
+        if str(self.config.get("manual_hold_date", "")) == _today():
+            return
+        if had_retry and not self._retry_daily:
+            self.auto_update(notify=False, force_apply=True)
+        else:
+            self.check_daily(notify=False)
+
+    def _schedule_retry(self, daily: bool) -> None:
+        """请求失败后按指数退避重试，网络恢复后由可达性信号提前唤醒。"""
+        if daily and not bool(self.config.get("auto_daily", True)):
+            return
+        if str(self.config.get("manual_hold_date", "")) == _today():
+            return
+        self._retry_daily = daily
+        self._retry_timer.start(self._retry_delay)
+        self._retry_delay = min(self._retry_delay * 2, NETWORK_RETRY_MAX_MS)
+
+    def _on_retry(self) -> None:
+        if self._busy:
+            self._schedule_retry(self._retry_daily)
+            return
+        if str(self.config.get("manual_hold_date", "")) == _today():
+            return
+        if self._retry_daily:
+            self.check_daily(notify=False)
+        else:
+            self.auto_update(notify=False, force_apply=True)
+
+    def _reset_retry(self) -> None:
+        self._retry_timer.stop()
+        self._retry_delay = NETWORK_RETRY_MS
 
     def _schedule_midnight(self) -> None:
         now = datetime.now()
@@ -233,14 +318,19 @@ class BingWallpaperController(QObject):
     def check_daily(self, notify: bool = True) -> None:
         """每天切换一次：已切换、用户手动浏览或必应未发布新图时都不请求。"""
         if not bool(self.config.get("auto_daily", True)):
+            if self._retry_daily:
+                self._reset_retry()
             return
         if self._busy:
             return
         applied_today = str(self.config.get("last_applied_date", "")) == _today()
         pending = bool(self.config.get("pending_daily_refresh"))
         if applied_today and not pending:
+            if self._retry_daily:
+                self._reset_retry()
             return
         if str(self.config.get("manual_hold_date", "")) == _today():
+            self._reset_retry()
             return
         self.auto_update(notify=notify, daily_check=True)
 
@@ -251,34 +341,83 @@ class BingWallpaperController(QObject):
 
     @property
     def can_previous(self) -> bool:
-        """已知日期中存在更早的一天。"""
+        """存在更早的可用日期（本地已有或仍在必应归档内）。"""
         current = self._current
         if current is None:
             return False
-        return any(date < current.date for date in self._known_dates())
+        oldest = self._oldest_usable_date()
+        return bool(oldest) and current.date > oldest
 
     @property
     def can_next(self) -> bool:
-        """已知日期中存在更新的一天。"""
+        """还没到今天，就存在更新的一天。"""
         current = self._current
         if current is None:
             return False
-        return any(date > current.date for date in self._known_dates())
+        return current.date < _today()
+
+    def _archive_dates(self) -> list[str]:
+        raw = str(self.config.get("archive_dates", ""))
+        if not raw:
+            return []
+        try:
+            stored = json.loads(raw)
+        except ValueError:
+            return []
+        if not isinstance(stored, list):
+            return []
+        return [str(day) for day in stored if day]
 
     def _known_dates(self) -> set[str]:
         """历史记录与最近一次归档列表的并集，用于判断前后边界。"""
         dates = {item.date for item in self.history.items() if item.date}
-        raw = str(self.config.get("archive_dates", ""))
-        if raw:
-            try:
-                stored = json.loads(raw)
-                if isinstance(stored, list):
-                    dates.update(str(day) for day in stored if day)
-            except ValueError:
-                pass
+        dates.update(self._archive_dates())
         if self._current is not None and self._current.date:
             dates.add(self._current.date)
         return dates
+
+    def _has_local_files(self, date: str) -> bool:
+        for item in self.history.items():
+            if item.date != date:
+                continue
+            for files in (item.monitors or {}).values():
+                for path in files.values():
+                    if path and Path(path).exists():
+                        return True
+            return bool(item.source) and Path(item.source).exists()
+        return False
+
+    def _is_downloadable(self, date: str) -> bool:
+        """日期是否仍在必应归档窗口内（可补下载）。"""
+        if not date or date > _today():
+            return False
+        if date == _today():
+            return True
+        archived = self._archive_dates()
+        if archived:
+            return min(archived) <= date <= max(archived)
+        # 没有缓存时按两页归档的保守下限估计
+        return date >= _shift_date(_today(), -2 * bing.MAX_ARCHIVE_INDEX)
+
+    def _is_navigable(self, date: str) -> bool:
+        return self._has_local_files(date) or self._is_downloadable(date)
+
+    def _adjacent_usable(self, current: str, older: bool) -> str:
+        """跳过本地缺失且已超出归档的日期，返回最近可用日期。"""
+        dates = sorted(
+            date
+            for date in self._known_dates()
+            if (date < current if older else date > current)
+        )
+        ordered = reversed(dates) if older else dates
+        for date in ordered:
+            if self._is_navigable(date):
+                return date
+        return ""
+
+    def _oldest_usable_date(self) -> str:
+        dates = [date for date in self._known_dates() if self._is_navigable(date)]
+        return min(dates) if dates else ""
 
     def _refresh_status(self) -> None:
         if self._current is None:
@@ -340,6 +479,16 @@ class BingWallpaperController(QObject):
             return
         snapshot = dict(self.config.data)
         task = FetchTask(snapshot, monitors, self.history, force_download)
+
+        def handle_failed(message: str) -> None:
+            # 自动检查失败时不打扰用户；手动操作才提示
+            if notify:
+                self._notify(tr("error.prefix", message=message), warning=True)
+            if daily_check:
+                self._schedule_retry(daily=True)
+            elif force_apply or force_download:
+                self._schedule_retry(daily=False)
+
         self._start_task(
             task,
             lambda item: self._on_fetched(
@@ -350,6 +499,7 @@ class BingWallpaperController(QObject):
                 latest_bing_date=task.latest_bing_date,
                 daily_check=daily_check,
             ),
+            handle_failed,
         )
 
     def _on_fetched(
@@ -361,14 +511,21 @@ class BingWallpaperController(QObject):
         latest_bing_date: str = "",
         daily_check: bool = False,
     ) -> None:
+        self._reset_retry()
         previous_api_date = str(self.config.get("last_api_date", ""))
         self.config.set("last_check_date", _today())
         self._remember_archive(archive_dates or [])
 
         if daily_check:
             applied_bing_date = str(self.config.get("last_bing_date", ""))
+            expected_bing_date = _shift_date(_today(), -1)
             if latest_bing_date and latest_bing_date == applied_bing_date:
-                # 必应还没发布今天的新图，保留当前壁纸，等下一次重试
+                # 已经是当前能拿到的最新图：只有必应日期还没推进到本地昨天
+                # 对应的那张时才需要继续轮询，否则当天检查到此为止。
+                stale = latest_bing_date < expected_bing_date
+                self.config.set(
+                    "pending_daily_refresh", "1" if stale else ""
+                )
                 self.config.save()
                 return
             self.config.set("last_api_date", item.date)
@@ -380,9 +537,9 @@ class BingWallpaperController(QObject):
 
         self.config.set("last_api_date", item.date)
         if item.date == _today():
-            fresh = bool(latest_bing_date) and latest_bing_date != str(
-                self.config.get("last_bing_date", "")
-            )
+            # 必应最新图是否已经推进到本地昨天对应的 startdate
+            expected_bing_date = _shift_date(_today(), -1)
+            fresh = bool(latest_bing_date) and latest_bing_date >= expected_bing_date
             # 手动换到一张尚未更新的图时，保持轮询直到官方发布新图
             self.config.set("pending_daily_refresh", "" if fresh else "1")
         self.config.save()
@@ -442,6 +599,7 @@ class BingWallpaperController(QObject):
             self.config.set("manual_hold_date", "")
         self.config.save()
         self.history.set_current(item.date)
+        self._reset_retry()
         self.item_changed.emit(item)
         self._refresh_status()
 
@@ -477,30 +635,52 @@ class BingWallpaperController(QObject):
             self._notify(tr("info.no_switch"), warning=True)
             return
 
-        known = sorted(self._known_dates())
+        today = _today()
         if step > 0:
-            candidates = [date for date in known if date < current.date]
-            if not candidates:
+            adjacent = _shift_date(current.date, -1)
+            target = (
+                adjacent
+                if self._is_navigable(adjacent)
+                else self._adjacent_usable(current.date, older=True)
+            )
+            if not target:
                 self._notify(tr("info.earliest"), warning=True)
                 self._refresh_status()
                 return
-            target = candidates[-1]
         else:
-            candidates = [date for date in known if date > current.date]
-            if not candidates:
+            adjacent = _shift_date(current.date, 1)
+            if adjacent > today:
                 self._notify(tr("info.latest"), warning=True)
                 self._refresh_status()
                 return
-            target = candidates[0]
+            target = (
+                adjacent
+                if self._is_navigable(adjacent)
+                else self._adjacent_usable(current.date, older=False)
+            )
+            if not target:
+                self._notify(tr("info.latest"), warning=True)
+                self._refresh_status()
+                return
 
-        if target != _today():
+        if target != adjacent:
+            self._notify(
+                tr("info.skipped_unavailable", date=_human_date(adjacent)),
+                warning=True,
+            )
+
+        if target != today:
             # 用户主动看历史时当天不再自动跳回最新
-            self.config.set("manual_hold_date", _today())
+            self._reset_retry()
+            self.config.set("manual_hold_date", today)
             self.config.save()
 
         for item in self.history.items():
             if item.date == target:
-                self._apply_item(item, notify=True)
+                if self._has_local_files(target):
+                    self._apply_item(item, notify=True)
+                else:
+                    self._fetch_date(target)
                 return
         self._fetch_date(target)
 
@@ -519,20 +699,27 @@ class BingWallpaperController(QObject):
             self.config.save()
             self._apply_item(item, notify=True)
 
-        def handle_failed(_message: str) -> None:
-            # 归档列表已滚动（跨天），清空缓存并重新拉取，避免反复失败
-            self.config.set("archive_dates", "")
-            self.config.save()
-            self.auto_update(force_apply=False, notify=False)
-            self._notify(tr("info.archive_refresh"), warning=True)
+        def handle_failed(message: str) -> None:
+            self._notify(tr("error.prefix", message=message), warning=True)
 
         self._start_task(task, handle, handle_failed)
 
     def apply_history_item(self, item: WallpaperItem) -> None:
-        if not item.primary_file() or not Path(item.primary_file()).exists():
-            self._notify(tr("error.file_deleted"), warning=True)
+        available = bool(item.primary_file()) and Path(
+            item.primary_file()
+        ).exists()
+        if not available:
+            if self._is_downloadable(item.date):
+                self._reset_retry()
+                if item.date != _today():
+                    self.config.set("manual_hold_date", _today())
+                    self.config.save()
+                self._fetch_date(item.date)
+            else:
+                self._notify(tr("error.file_deleted"), warning=True)
             return
         if item.date != _today():
+            self._reset_retry()
             self.config.set("manual_hold_date", _today())
             self.config.save()
         self._apply_item(item, notify=True)
@@ -552,6 +739,7 @@ class BingWallpaperController(QObject):
         self.config.set("last_applied_date", "")
         self.config.set("manual_hold_date", _today())
         self.config.save()
+        self._reset_retry()
         self.history.set_current("")
         self._refresh_status()
         self._notify(tr("info.restored"))

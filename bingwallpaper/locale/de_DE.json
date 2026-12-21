@@ -78,5 +78,6 @@
   "info.earliest": "Dies ist das älteste Bing-Hintergrundbild",
   "info.latest": "Dies ist das neueste Bing-Hintergrundbild",
   "info.archive_refresh": "Das Bing-Archiv wurde aktualisiert; Liste wird neu geladen",
+  "info.skipped_unavailable": "Im Bing-Archiv gibt es kein Bild für {date}; dieses Datum wurde übersprungen",
   "info.restored": "Das vorherige Hintergrundbild wurde wiederhergestellt"
 }

@@ -78,5 +78,6 @@
   "info.earliest": "これが最も古い Bing 壁紙です",
   "info.latest": "これが最新の Bing 壁紙です",
   "info.archive_refresh": "Bing のアーカイブが更新されました。一覧を更新しています",
+  "info.skipped_unavailable": "Bing のアーカイブに {date} の画像がないため、この日付をスキップしました",
   "info.restored": "Bing 壁紙を適用する前の壁紙に戻しました"
 }

@@ -78,5 +78,6 @@
   "info.earliest": "This is the earliest Bing wallpaper",
   "info.latest": "This is the latest Bing wallpaper",
   "info.archive_refresh": "The Bing archive has changed; refreshing the list",
+  "info.skipped_unavailable": "The Bing archive has no image for {date}; that date was skipped",
   "info.restored": "Restored the wallpaper that was set before Bing Wallpaper"
 }
