@@ -24,6 +24,8 @@
   Japan, United Kingdom, Germany, France, Australia, Canada and India.
 - Crops the image to each monitor's native resolution instead of stretching one
   shared file.
+- Detects monitors that appear after login or are hot-plugged later, then
+  rebuilds and applies the current wallpaper to every screen.
 - Generates a night variant locally for Deepin dark mode, with no extra
   download.
 - Switches automatically once per day at 00:05, keeps retrying while the

@@ -30,6 +30,13 @@ MIDNIGHT_CHECK_MINUTE = 5
 NETWORK_RETRY_MS = 60 * 1000
 NETWORK_RETRY_MAX_MS = DAILY_RETRY_MS
 NETWORK_RECOVERY_DELAY_MS = 1500
+# 开机时显示器往往比应用晚就绪；定期对比并重建当前壁纸。
+MONITOR_POLL_MS = 10 * 1000
+MONITOR_STARTUP_MS = 3000
+MONITOR_RETRY_MS = 2000
+# DDE 显示服务刚启动时可能短暂拒绝设置壁纸，失败后短暂重试。
+APPLY_RETRY_MS = 5000
+APPLY_RETRY_MAX = 6
 
 LOGGER = logging.getLogger(__name__)
 
@@ -209,6 +216,19 @@ class BingWallpaperController(QObject):
         self._retry_daily = True
         self._network = self._watch_network()
 
+        self._apply_retry_timer = QTimer(self)
+        self._apply_retry_timer.setSingleShot(True)
+        self._apply_retry_timer.timeout.connect(self._retry_apply)
+        self._apply_retry_count = 0
+        self._pending_apply_item: WallpaperItem | None = None
+
+        self._monitor_signature = self._monitor_state()
+        self._monitor_timer = QTimer(self)
+        self._monitor_timer.setInterval(MONITOR_POLL_MS)
+        self._monitor_timer.timeout.connect(self._sync_monitors)
+        self._monitor_timer.start()
+        QTimer.singleShot(MONITOR_STARTUP_MS, self._sync_monitors)
+
         self._midnight_timer = QTimer(self)
         self._midnight_timer.setSingleShot(True)
         self._midnight_timer.timeout.connect(self._on_midnight)
@@ -230,6 +250,8 @@ class BingWallpaperController(QObject):
         self._theme_timer.stop()
         self._daily_timer.stop()
         self._retry_timer.stop()
+        self._apply_retry_timer.stop()
+        self._monitor_timer.stop()
         self._midnight_timer.stop()
         if self._thread is not None and self._thread.isRunning():
             self._thread.wait(3000)
@@ -302,6 +324,83 @@ class BingWallpaperController(QObject):
     def _reset_retry(self) -> None:
         self._retry_timer.stop()
         self._retry_delay = NETWORK_RETRY_MS
+
+    # ---------- 显示器变化 ----------
+    def _monitor_state(self) -> tuple[tuple[str, int, int], ...]:
+        monitors = self.monitors.list_enabled()
+        if not bool(self.config.get("all_monitors", True)):
+            primary = self.monitors.primary_name()
+            monitors = [m for m in monitors if m.name == primary] or monitors[:1]
+        return tuple(
+            (monitor.name, monitor.width, monitor.height)
+            for monitor in monitors
+        )
+
+    def _current_covers(self, signature: tuple[tuple[str, int, int], ...]) -> bool:
+        """当前壁纸是否已为签名中的每台显示器生成文件。"""
+        if self._current is None:
+            return True
+        for name, _width, _height in signature:
+            files = self._current.monitors.get(name) or {}
+            if not any(path and Path(path).exists() for path in files.values()):
+                return False
+        return True
+
+    def _sync_monitors(self) -> None:
+        """开机或热插拔后，把当前壁纸补齐到所有显示器。"""
+        if self._busy:
+            QTimer.singleShot(MONITOR_RETRY_MS, self._sync_monitors)
+            return
+        signature = self._monitor_state()
+        covered = self._current_covers(signature)
+        if signature == self._monitor_signature and covered:
+            return
+        self._monitor_signature = signature
+        if self._current is None or not bool(self.config.get("active")):
+            return
+        source = Path(self._current.source)
+        if not self._current.source or not source.exists():
+            return
+        monitors = self.monitors.list_enabled()
+        if not monitors:
+            return
+        LOGGER.info(
+            "显示器配置或裁剪不匹配，重建当前壁纸: %s",
+            ", ".join(f"{monitor.name} {monitor.width}x{monitor.height}" for monitor in monitors),
+        )
+        task = RenderNightTask(
+            self._current,
+            self.history,
+            monitors,
+            int(self.config.get("keep_days", 30)),
+            self.config.save_dir,
+        )
+
+        def handle(result: WallpaperItem) -> None:
+            self._apply_item(result, notify=False)
+
+        def failed(message: str) -> None:
+            # 允许下一轮轮询再次尝试
+            self._monitor_signature = ()
+            LOGGER.warning("按新显示器重建壁纸失败: %s", message)
+
+        self._start_task(task, handle, failed)
+
+    # ---------- 应用重试 ----------
+    def _schedule_apply_retry(self) -> None:
+        if self._apply_retry_count >= APPLY_RETRY_MAX:
+            return
+        self._apply_retry_timer.start(APPLY_RETRY_MS)
+
+    def _retry_apply(self) -> None:
+        if self._busy:
+            QTimer.singleShot(APPLY_RETRY_MS, self._retry_apply)
+            return
+        item = self._pending_apply_item
+        if item is None:
+            return
+        self._apply_retry_count += 1
+        self._apply_item(item, notify=False, retry=True)
 
     def _schedule_midnight(self) -> None:
         now = datetime.now()
@@ -556,7 +655,11 @@ class BingWallpaperController(QObject):
             self._refresh_status()
 
     # ---------- 应用 ----------
-    def _apply_item(self, item: WallpaperItem, notify: bool) -> None:
+    def _apply_item(self, item: WallpaperItem, notify: bool, retry: bool = False) -> None:
+        if not retry:
+            self._apply_retry_count = 0
+            self._apply_retry_timer.stop()
+            self._pending_apply_item = None
         monitors = self.monitors.list_enabled()
         if not monitors:
             self._notify(tr("error.no_monitors"), warning=True)
@@ -583,12 +686,26 @@ class BingWallpaperController(QObject):
             self._notify(tr("error.missing_files"), warning=True)
             return
 
+        LOGGER.info("应用壁纸到显示器: %s", ", ".join(sorted(mapping)))
+        self._pending_apply_item = item
         try:
             self.wallpaper.apply(mapping)
         except Exception as exc:
             self._notify(tr("error.apply_failed", error=exc), warning=True)
+            self._schedule_apply_retry()
             return
 
+        self._apply_retry_timer.stop()
+        pending = self.wallpaper.mismatched(mapping)
+        if pending:
+            # DDE 有时对尚未就绪的显示器返回成功但并未生效
+            LOGGER.warning(
+                "壁纸未在这些显示器生效，稍后重试: %s", ", ".join(sorted(pending))
+            )
+            self._schedule_apply_retry()
+        else:
+            self._apply_retry_count = 0
+            self._pending_apply_item = None
         self._current = item
         self.config.set("active", True)
         self.config.set("last_applied_date", item.date)
@@ -795,7 +912,7 @@ class BingWallpaperController(QObject):
             self.history,
             monitors,
             int(self.config.get("keep_days", 30)),
-            Path(self.config["save_dir"]).expanduser(),
+            self.config.save_dir,
         )
         self._start_task(task, lambda result: self._apply_item(result, notify=False))
 

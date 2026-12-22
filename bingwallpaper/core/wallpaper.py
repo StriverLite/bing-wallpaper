@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import unquote
 
 from PySide6.QtCore import QObject, Signal, SLOT, Slot
 from PySide6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
@@ -19,6 +20,14 @@ IFACE = "org.deepin.dde.Appearance1"
 
 def _unwrap(value):
     return value.value() if hasattr(value, "value") else value
+
+
+def _normalize(uri: str) -> str:
+    """把 file:// URI 归一成本地路径，便于比较 DDE 回读结果。"""
+    text = str(uri or "").strip()
+    if text.startswith("file://"):
+        text = unquote(text[len("file://") :])
+    return text
 
 
 class WallpaperService(QObject):
@@ -57,11 +66,28 @@ class WallpaperService(QObject):
 
     def apply(self, mapping: dict[str, str]) -> None:
         """mapping: 显示器物理名 -> 图片路径或 file:// URI。"""
+        errors: list[str] = []
         for monitor, target in mapping.items():
             uri = target if target.startswith("file://") else Path(target).resolve().as_uri()
             reply = self._interface.call("SetMonitorBackground", monitor, uri)
             if reply.type() == QDBusMessage.ErrorMessage:
-                raise RuntimeError(reply.errorMessage())
+                errors.append(f"{monitor}: {reply.errorMessage()}")
+        if errors:
+            raise RuntimeError("; ".join(errors))
+
+    def mismatched(self, mapping: dict[str, str]) -> list[str]:
+        """回读实际壁纸，返回没真正生效的显示器（DDE 可能静默忽略未就绪的屏幕）。"""
+        pending: list[str] = []
+        for monitor, target in mapping.items():
+            reply = self._interface.call(
+                "GetCurrentWorkspaceBackgroundForMonitor", monitor
+            )
+            if reply.type() == QDBusMessage.ErrorMessage or not reply.arguments():
+                continue
+            actual = _normalize(_unwrap(reply.arguments()[0]))
+            if actual and actual != _normalize(target):
+                pending.append(monitor)
+        return pending
 
     def capture(self, monitors: list[Monitor]) -> dict[str, str]:
         snapshot: dict[str, str] = {}
@@ -75,12 +101,15 @@ class WallpaperService(QObject):
 
     def restore(self, snapshot: dict[str, str]) -> None:
         """snapshot 的键必须是物理连接名；旧的逻辑名记录会被跳过。"""
+        errors: list[str] = []
         for monitor, uri in snapshot.items():
             if not monitor or "&&" in monitor or not uri:
                 continue
             reply = self._interface.call("SetMonitorBackground", monitor, uri)
             if reply.type() == QDBusMessage.ErrorMessage:
-                raise RuntimeError(reply.errorMessage())
+                errors.append(f"{monitor}: {reply.errorMessage()}")
+        if errors:
+            raise RuntimeError("; ".join(errors))
 
     @Slot(str, str)
     def on_changed(self, key, _value) -> None:
