@@ -13,10 +13,34 @@
   <a href="https://github.com/StriverLite/bing-wallpaper/releases/latest">
     <img alt="Latest release" src="https://img.shields.io/github/v/release/StriverLite/bing-wallpaper?sort=semver">
   </a>
+  <a href="#license">
+    <img alt="License" src="https://img.shields.io/badge/license-source--available-orange">
+  </a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Deepin%2025%20%7C%20Linux-2f6f9f">
   <img alt="Python" src="https://img.shields.io/badge/python-3.12-3776ab">
   <img alt="UI languages" src="https://img.shields.io/badge/UI%20languages-6-6a5acd">
 </p>
+
+---
+
+## Table of contents
+
+- [Features](#features)
+- [Supported languages](#supported-languages)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [How it works](#how-it-works)
+- [Build from source](#build-from-source)
+- [Project layout](#project-layout)
+- [Adding a translation](#adding-a-translation)
+- [Troubleshooting](#troubleshooting)
+- [Known limitations](#known-limitations)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
+- [Acknowledgements](#acknowledgements)
 
 ## Features
 
@@ -72,7 +96,8 @@ Deepin's `org.deepin.dde.Appearance1` D-Bus service.
 ### Debian package (recommended)
 
 Download the latest deb from
-[Releases](https://github.com/StriverLite/bing-wallpaper/releases/latest), then:
+[Releases](https://github.com/StriverLite/bing-wallpaper/releases/latest), then
+install or upgrade with the same command:
 
 ```bash
 sudo dpkg -i com.striverlite.bingwallpaper_*_amd64.deb
@@ -95,6 +120,8 @@ Configuration, history and downloaded wallpapers are kept in:
 - `~/.config/com.striverlite.bingwallpaper/`
 - `~/.local/share/com.striverlite.bingwallpaper/`
 - `~/Pictures/BingWallpaper/`
+
+They are left in place on upgrade and on uninstall.
 
 ### Run from source
 
@@ -124,6 +151,26 @@ The tray menu provides:
 Settings changes apply immediately. Switching the interface language
 retranslates the tray, Settings and Gallery without a restart.
 
+## Configuration
+
+Everything is stored in
+`~/.config/com.striverlite.bingwallpaper/config.json` and can be edited from
+Settings. The settings that matter for day-to-day use:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `market` | `zh-CN` | Bing market used for the daily image |
+| `language` | `auto` | UI language, `auto` follows the system |
+| `auto_daily` | `true` | Switch to the new image once per day |
+| `all_monitors` | `true` | Apply to every monitor, not only the primary one |
+| `night_mode` | `true` | Use the night variant while DDE is in dark mode |
+| `save_dir` | `~/Pictures/BingWallpaper` | Where downloads and crops are written |
+| `keep_days` | `30` | Days of history kept on disk |
+| `notify` | `true` | Desktop notifications for manual actions |
+
+The remaining keys are runtime state (`active`, `last_applied_date`,
+`archive_dates` and similar) maintained by the app.
+
 ## How it works
 
 - Bing's `startdate` is one day behind the local date. The app maps archive
@@ -136,6 +183,13 @@ retranslates the tray, Settings and Gallery without a restart.
 - The official archive is read through two overlapping windows (`idx=0` and
   `idx=7`), covering about 15 days. Older days cannot be fetched from Bing and
   are reported instead of silently skipped.
+- The monitor list is polled every 10 seconds and re-checked 3 seconds after
+  startup. When the set of monitors or a resolution changes, or when the current
+  wallpaper has no crop for a connected screen, the image is rebuilt and applied
+  to every monitor.
+- A wallpaper change is verified per monitor by reading the applied background
+  back from DDE. If a screen did not take the new image, the apply is retried
+  every 5 seconds up to 6 times.
 - The night variant is produced locally with `QImage`/`QPainter`, so no second
   image is downloaded.
 - Wallpapers are applied through
@@ -180,6 +234,9 @@ The deb is written to `dist/`. Two build details matter:
   Nuitka refuses data directories whose name equals the entry point. The loader
   checks the package directory, its parent and the executable directory.
 
+The `networkinformation` Qt plugin is required: without it the packaged build
+loses reachability monitoring and falls back to timer-only retries.
+
 ## Project layout
 
 ```text
@@ -214,6 +271,32 @@ assets/                     Application icon
 
 All locale files must contain the same 81 keys.
 
+## Troubleshooting
+
+**Only the primary monitor changed.** Fixed in 2.2.2. The app now rebuilds and
+reapplies the current image for every monitor within about 10 seconds of a
+screen appearing or changing resolution.
+
+**The wallpaper did not change today.** Bing publishes the new image late in the
+day. The app keeps checking at a low frequency and also refreshes as soon as the
+network comes back, so no manual action is needed.
+
+**Previous wallpaper stops at an old date.** Bing only serves roughly the last
+15 days. Days outside that window cannot be downloaded again, and the app tells
+you instead of skipping silently.
+
+**No tray icon.** The tray uses Deepin's StatusNotifierItem host. On desktops
+without DDE the icon will not appear, even though the app keeps running.
+
+**Chinese input does not work in the settings window.** Install the Qt6 fcitx5
+frontend: `sudo apt install fcitx5-frontend-qt6`.
+
+Logs are written to `/tmp/com.striverlite.bingwallpaper.log`:
+
+```bash
+tail -f /tmp/com.striverlite.bingwallpaper.log
+```
+
 ## Known limitations
 
 - The app is designed for Deepin 25/DDE. Other desktop environments do not
@@ -226,22 +309,33 @@ All locale files must contain the same 81 keys.
 
 ## Contributing
 
-- Use Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`).
+- Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`,
+  `fix:`, `docs:`, `chore:`).
 - Keep user-visible text in `bingwallpaper/locale/*.json`; do not hard-code
   strings in the UI.
 - Test both source mode and the packaged binary when changing scheduling,
-  navigation or i18n behaviour.
-- Open an issue before large behavioural changes.
+  navigation, monitor handling or i18n behaviour.
+- Open an issue before large behavioural changes, and describe the Deepin
+  version, monitor setup and what you expected to happen.
+
+Bug reports and pull requests are welcome at
+[issues](https://github.com/StriverLite/bing-wallpaper/issues).
+
+## Security
+
+Please do not open a public issue for security problems. Report them privately
+to [striverlite@foxmail.com](mailto:striverlite@foxmail.com) with the affected
+version and reproduction steps.
 
 ## License
 
-This project is currently published as **source-available**. You may use and
-modify it for personal and non-commercial purposes. Commercial use requires
-prior written permission from the author; contact
+This project is published as **source-available**. You may use and modify it for
+personal and non-commercial purposes. Commercial use requires prior written
+permission from the author; contact
 [striverlite@foxmail.com](mailto:striverlite@foxmail.com).
 
 A formal `LICENSE` file has not been added to this repository yet. The eventual
-license text will be published here once the terms are confirmed.
+license text will be published once the terms are confirmed.
 
 ## Acknowledgements
 
@@ -249,3 +343,7 @@ Bing wallpapers are provided by Microsoft Bing and remain the property of their
 respective owners. This project only downloads and applies them locally for
 personal wallpaper use. Deepin and DDE are trademarks of their respective
 owners.
+
+<p align="center">
+  If this project is useful to you, consider giving it a star.
+</p>
